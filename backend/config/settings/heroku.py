@@ -109,26 +109,74 @@ STORAGES = {
 #     лишається TLS). Це задокументований і єдиний робочий шлях для цього аддона.
 #     ⚠️ Ціна: з'єднання беззахисне перед MITM усередині мережі Heroku. Для тимчасового
 #     показу — прийнятно; у прод-VPS (prod.py) цього немає й бути не повинно.
-REDIS_URL = env("REDIS_URL")
+#
+# (г) REDIS ТУТ НЕОБОВ'ЯЗКОВИЙ, і саме його НАЯВНІСТЬ перемикає режим (див. блок
+#     «БЕЗ REDIS» нижче). Раніше рядок був `env("REDIS_URL")` без default, тобто
+#     знесення аддона клало застосунок на старті — на це легко напоротись, бо
+#     `addons:destroy` прибирає config var МОВЧКИ.
+REDIS_URL = env("REDIS_URL", default="")
 _REDIS_SSL = "?ssl_cert_reqs=none" if REDIS_URL.startswith("rediss://") else ""
 
-CELERY_BROKER_URL = f"{REDIS_URL}/0{_REDIS_SSL}"
+if REDIS_URL:
+    CELERY_BROKER_URL = f"{REDIS_URL}/0{_REDIS_SSL}"
+
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": f"{REDIS_URL}/1{_REDIS_SSL}",
+            "KEY_PREFIX": "complex",
+            # ↓ див. «БЮДЖЕТ З'ЄДНАНЬ» нижче. OPTIONS Django віддає в ConnectionPool.from_url.
+            "OPTIONS": {"max_connections": 3},
+        },
+    }
+else:
+    # ---------------------------------------------------------------------------
+    # БЕЗ REDIS — режим економії ($3/міс за аддон + $7/міс за дино воркера)
+    # ---------------------------------------------------------------------------
+    # Вмикається САМ, щойно знесено аддон heroku-redis. Повернути все як було —
+    # `heroku addons:create heroku-redis:mini -a complex-api` і `ps:scale worker=1`;
+    # цей файл нічого не потребує, гілка вибирається за наявністю REDIS_URL.
+    #
+    # Чому взагалі можна без брокера: на цьому застосунку `beat` уже стоїть на 0, тобто
+    # РОЗКЛАДУ НЕМА (синк прайсу, Hotline-фід, heal-задачі не запускались і до цього).
+    # Воркер обслуговував тільки задачі «на вимогу», а їх у eager-режимі виконує web-дино.
+    #
+    # ⚠️ ЦІНА, яку треба знати ДО того, як натиснеш кнопку в адмінці:
+    #   * Задача виконується ВСЕРЕДИНІ HTTP-запиту. Роутер Heroku ріже запит на 30 с (H12).
+    #     Довгі адмінські дії — rebuild_product_denorm по сотнях товарів, recalc_prices,
+    #     generate_hotline_feed, будь-що з translation (це LLM) — впруться в цей ліміт.
+    #     Процес у дино роботу ДОРОБЛЮЄ, обривається лише відповідь, тобто це зіпсована
+    #     сторінка, а не зіпсовані дані. Важке — ганяти через `heroku run manage.py ...`.
+    #   * Checkout не постраждав: notify_new_order/notify_customer — це один виклик
+    #     Telegram із таймаутом 5 с (core/alerts.py), і `_schedule_notifications` ловить
+    #     будь-яке виключення, тому замовлення не ламається навіть коли Telegram лежить.
+    CELERY_TASK_ALWAYS_EAGER = True
+    # False — щоб виключення в задачі не вилітало в HTTP-відповідь: у брокерному режимі
+    # воно теж не вилітало (задача падала у воркері), і поведінка має збігатись.
+    CELERY_TASK_EAGER_PROPAGATES = False
+    # kombu-транспорт у пам'яті: у eager-режимі до нього ніхто не ходить, але Celery
+    # хоче валідний URL на старті — інакше падає на розборі порожнього рядка.
+    CELERY_BROKER_URL = "memory://"
+
+    # Кеш — у Postgres, а не LocMem: дино перезапускається щодоби, і LocMem щоразу
+    # починався б з нуля (дерево категорій і метадані фасетів — на КОЖНІЙ сторінці).
+    # Таблицю створює `createcachetable` у release-фазі Procfile (команда ідемпотентна).
+    # Redis-специфіки код не використовує: перевірено, є лише `cache.incr` у
+    # delivery/client.py (circuit breaker), і DatabaseCache його підтримує з тією ж
+    # семантикою — ValueError на відсутньому ключі, який там уже оброблено.
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+            "LOCATION": "django_cache",
+            "KEY_PREFIX": "complex",
+        },
+    }
 
 # Результати ВИМКНЕНО. base.py клав їх на /1, якої в цьому аддоні немає (див. (а)), але
 # головне не це: result backend тримає ВЛАСНИЙ пул з'єднань, а ліміт тут — стіна (див. (в)).
 # У проєкті результати не читає ніхто — жодного AsyncResult/.get(), тому втрачати нічого.
 CELERY_RESULT_BACKEND = None
 CELERY_TASK_IGNORE_RESULT = True
-
-CACHES = {
-    "default": {
-        "BACKEND": "django.core.cache.backends.redis.RedisCache",
-        "LOCATION": f"{REDIS_URL}/1{_REDIS_SSL}",
-        "KEY_PREFIX": "complex",
-        # ↓ див. «БЮДЖЕТ З'ЄДНАНЬ» нижче. OPTIONS Django віддає в ConnectionPool.from_url.
-        "OPTIONS": {"max_connections": 3},
-    },
-}
 
 # --- (в) БЮДЖЕТ З'ЄДНАНЬ -----------------------------------------------------
 # ⚠️ План Mini має ЖОРСТКИЙ ліміт ~20 одночасних з'єднань, і ми в нього ВПЕРЛИСЯ:
