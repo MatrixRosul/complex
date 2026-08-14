@@ -234,3 +234,23 @@ def test_reject(product: Product) -> None:
     job.refresh_from_db()
     assert job.status == SpecHarvestJob.Status.REJECTED
     assert not ProductAttributeValue.objects.filter(product=product).exists()
+
+
+def test_apply_preserves_manual_row_order(product: Product) -> None:
+    """🔴 «Застосувати» не має стирати порядок, виставлений перетягуванням у картці.
+
+    Тут delete+create, а не update, тож без явного переносу `sort_order` новий рядок отримував
+    би дефолтний 0 і стрибав на верх групи. Захист `source != MANUAL` від цього не рятує:
+    інлайн характеристик зберігає рядки з source=SHEET.
+    """
+    apply_job(_job(product))
+    pav = ProductAttributeValue.objects.get(product=product, attribute__code="place_settings")
+    ProductAttributeValue.objects.filter(pk=pav.pk).update(sort_order=7)
+
+    job = _job(product)
+    job.status = SpecHarvestJob.Status.NEEDS_REVIEW
+    job.save(update_fields=["status"])
+    apply_job(job)
+
+    refreshed = ProductAttributeValue.objects.get(product=product, attribute__code="place_settings")
+    assert refreshed.sort_order == 7

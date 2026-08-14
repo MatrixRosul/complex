@@ -75,6 +75,19 @@ class PriceSource(TimeStampedModel):
     kind = models.CharField("Тип", max_length=10, choices=Kind.choices, default=Kind.GOOGLE_SHEET)
 
     is_primary = models.BooleanField("Власний склад Complex", default=False)
+    pickup_available = models.BooleanField(
+        "Доступний самовивіз",
+        default=False,
+        help_text="Товари з цього прайсу лежать там, звідки покупець може забрати їх сам. "
+        "Проставляється на КОЖЕН товар джерела автоматично при синку — руками на товарі "
+        "цю галочку не ставлять.",
+    )
+    # ⚠️ ОКРЕМЕ поле, а не `is_primary`. Замовник просить «залежно від прайсу, з якого товар
+    #   підтягнувся» — і зазвичай це справді власний склад. Але «наш склад» і «звідси можна
+    #   забрати» — різні твердження: буває власний склад без видачі (транзитний), і буває
+    #   партнерська точка видачі, яка не є нашим складом. Прив'язати самовивіз до is_primary
+    #   означало б, що розділити ці випадки можна лише деплоєм; окремий прапорець розділяє
+    #   їх в адмінці. Ціна питання — один BooleanField.
     is_active = models.BooleanField("Активне", default=True)
     priority = models.SmallIntegerField("Пріоритет", default=100)
     # МЕНШИЙ priority виграє. Реалізується в project_offers() (SYNC.md §3):

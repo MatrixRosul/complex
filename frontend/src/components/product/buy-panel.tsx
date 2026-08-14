@@ -94,24 +94,32 @@ export function BuyPanel({ product }: { product: ProductDetail }) {
       )}
 
       <div className="flex flex-col gap-2">
-        {/* ── «Купити» + «Купити в 1 клік» — В ОДИН РЯД ────────────────────
+        {/* ── «Купити» + «Купити в 1 клік» — В ОДИН РЯД, ЗАВЖДИ ────────────
          *
          * Замовник (Сайт §3): «у нас зараз довгі кнопки кожна з нового рядка, можна
-         * зробити менші в один ряд». Раніше обидві були `w-full` у flex-col, тобто
-         * два повноширинні прямокутники один під одним — на десктопі це майже 700 px
-         * ширини на кнопку, і панель через них розтягувалась удвічі.
+         * зробити МЕНШІ в один ряд». Раніше обидві були `w-full` у flex-col — два
+         * повноширинні прямокутники один під одним.
          *
-         * ⚠️ `flex-col sm:flex-row`, А НЕ `flex-row` НАЗАВЖДИ. «Купити в 1 клік» —
-         * 17 символів; разом із «Купити» в одному ряду вони влазять від 640 px. На
-         * телефоні (≈360 px) один ряд дав би або перенос тексту в дві строки всередині
-         * кнопки, або обрізаний підпис — тобто рівно ту саму проблему, тільки гіршу.
-         * До 640 px лишається стовпчик. Замовник дивився на десктоп — там ряд є.
+         * ⚠️ `grid-cols-2`, а не `flex-col sm:flex-row`. Проміжний варіант тримав ряд
+         * лише від 640 px, тобто на телефоні задача лишалась невиконаною — а дивляться
+         * картку товару переважно з телефона. Grid дає рівно половину ширини кожній
+         * кнопці й не залежить від довжини підпису.
+         *
+         * ⚠️ Підпис «в 1 клік» на вузькому екрані КОРОТШИЙ (`buyOneClickShort`). Повні
+         * 17 символів у півширини 360-піксельного екрана або переносяться в два рядки
+         * всередині кнопки, або обрізаються — тобто ряд виглядав би гірше за стовпчик.
+         * Скорочується тільки підпис, дія та сама.
+         *
+         * ⚠️ `size="lg"` (h-9), а не `xl` (h-10) — це друга половина вимоги, «менші».
+         * Нижче h-9 не опускаємось: це поріг зручного натискання пальцем.
          */}
-        <div className="flex flex-col gap-2 sm:flex-row">
+        {/* Коли товару немає, друга кнопка не рендериться — інакше «Повідомити про
+            наявність» лишилась би теліпатись у половині ширини з порожнечею поруч. */}
+        <div className={cn("grid gap-2", isOut ? "grid-cols-1" : "grid-cols-2")}>
           <Button
-            size="xl"
+            size="lg"
             variant={isOut ? "secondary" : "default"}
-            className="w-full sm:flex-1"
+            className="w-full"
             /** Та сама логіка, що в картці товару: одразу показуємо кошик, а не тост. */
             onClick={() => {
               if (isOut) {
@@ -139,11 +147,12 @@ export function BuyPanel({ product }: { product: ProductDetail }) {
           {!isOut && (
             <Button
               variant="contrast"
-              size="xl"
-              className="w-full sm:flex-1"
+              size="lg"
+              className="w-full"
               onClick={() => setOneClickOpen(true)}
             >
-              {t("product.buyOneClick")}
+              <span className="sm:hidden">{t("product.buyOneClickShort")}</span>
+              <span className="max-sm:hidden">{t("product.buyOneClick")}</span>
             </Button>
           )}
         </div>
@@ -177,10 +186,12 @@ export function BuyPanel({ product }: { product: ProductDetail }) {
         )}
       </div>
 
+      {/* Той самий кегль, що й у «Купити» вище: ряд кнопок різної висоти читається як
+          недбалість, а не як ієрархія. */}
       <div className="flex gap-2">
         <Button
           variant="outline"
-          size="xl"
+          size="lg"
           className="flex-1"
           aria-pressed={hydrated ? isWished : undefined}
           onClick={() => {
@@ -197,7 +208,7 @@ export function BuyPanel({ product }: { product: ProductDetail }) {
 
         <Button
           variant="outline"
-          size="xl"
+          size="lg"
           aria-label={isComparing ? t("product.removeFromCompare") : t("product.addToCompare")}
           aria-pressed={hydrated ? isComparing : undefined}
           onClick={() => {

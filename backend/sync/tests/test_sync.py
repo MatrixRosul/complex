@@ -1023,3 +1023,55 @@ def test_idempotent_rerun(source, site_settings, catalog_refs):
     assert run2.products_updated == 5
     assert run2.products_deactivated == 0
     assert Product.objects.count() == 5
+
+
+# ---------------------------------------------------------------------------
+# Самовивіз (Сайт §5): ознака ДЖЕРЕЛА, спроєктована на товар
+# ---------------------------------------------------------------------------
+#
+# ⚠️ Замовник: «галочка "Товар доступний для самовивозу" — автоматично в залежності від
+#    прайсу, з якого товар підтягнувся». Тобто це НЕ поле, яке ставлять на товарі: воно
+#    мусить їхати за джерелом і переставлятись само, коли товар перемикнувся на іншого
+#    постачальника. Саме це тут і зафіксовано.
+
+
+def test_pickup_flag_is_projected_from_source(source, site_settings, catalog_refs):
+    """Товар з прайсу, у якого ввімкнено самовивіз, отримує ознаку при створенні."""
+    PriceSource.objects.filter(pk=source.pk).update(pickup_available=True)
+    client = make_client(
+        uah=[full_row(name="Холодильник Gorenje X", price="10 000,00", cat="c5609731", sku="A1")]
+    )
+
+    sync(source, client)
+
+    assert Product.objects.get(sku="A1").pickup_available is True
+
+
+def test_pickup_flag_follows_the_source_on_every_run(source, site_settings, catalog_refs):
+    """Зняли галочку на джерелі — наступний прогін прибирає її з усіх його товарів.
+
+    Це головне: якби ознака писалась лише при INSERT, вимкнення самовивозу не доїжджало б
+    до вже створених товарів НІКОЛИ, і сайт обіцяв би покупцям те, чого немає.
+    """
+    PriceSource.objects.filter(pk=source.pk).update(pickup_available=True)
+    client = make_client(
+        uah=[full_row(name="Холодильник Gorenje X", price="10 000,00", cat="c5609731", sku="A1")]
+    )
+    sync(source, client)
+    assert Product.objects.get(sku="A1").pickup_available is True
+
+    PriceSource.objects.filter(pk=source.pk).update(pickup_available=False)
+    sync(source, client)
+
+    assert Product.objects.get(sku="A1").pickup_available is False
+
+
+def test_pickup_flag_stays_off_for_supplier_source(source, site_settings, catalog_refs):
+    """Дефолт — вимкнено: прайс постачальника не робить товар доступним для самовивозу."""
+    client = make_client(
+        uah=[full_row(name="Холодильник Gorenje X", price="10 000,00", cat="c5609731", sku="A1")]
+    )
+
+    sync(source, client)
+
+    assert Product.objects.get(sku="A1").pickup_available is False

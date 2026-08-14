@@ -25,8 +25,9 @@ from __future__ import annotations
 from typing import Any, Final
 
 from django.core.cache import cache
+from django.db.models import Q
 
-from catalog.models import Attribute, Brand, Country
+from catalog.models import Attribute, Brand, Category, Country
 from catalog.services.cache import FACET_META_TTL, facet_meta_key
 from catalog.services.lang import tr
 
@@ -175,7 +176,7 @@ def _build_meta(lang: str) -> dict[str, dict[str, Any]]:
     attributes = (
         Attribute.objects.filter(is_filterable=True)
         .select_related("unit", "group")
-        .prefetch_related("options")
+        .prefetch_related("options", "categories")
         .order_by("group__sort_order", "sort_order", "id")
     )
 
@@ -218,6 +219,11 @@ def _build_meta(lang: str) -> dict[str, dict[str, Any]]:
             "labels": labels,
             "order": order,
             "numeric": attr.value_type == Attribute.ValueType.NUMBER,
+            # ⚡ У ЯКИХ КАТЕГОРІЯХ ПОКАЗУВАТИ. Порожньо = у всіх (так у 99% характеристик).
+            #   Тут лежать СИРІ id, а не рішення: відсів робить build_facet_groups, бо він
+            #   знає поточну категорію. Завдяки цьому кеш метаданих лишається одновимірним
+            #   (ключ — лише мова), а не розмножується на 59 категорій × 2 мови.
+            "categories": frozenset(c.id for c in attr.categories.all()),
         }
 
     return meta
@@ -267,11 +273,41 @@ def tokens_for(code: str, values: list[str]) -> list[str]:
     return [f"{code}:{value}" for value in values]
 
 
+def category_branch_ids(category: Category) -> frozenset[int]:
+    """Категорія + її ПРЕДКИ + її НАЩАДКИ — одним запитом по матеріалізованому `path`.
+
+    ⚠️ Гілка в ОБИДВА боки, і це не надмірність:
+       • предки — щоб характеристика, прив'язана до «Холодильників», працювала й у
+         «Двокамерних холодильниках» (інакше прив'язку довелось би дублювати в кожну дитину);
+       • нащадки — щоб характеристика, прив'язана до дитини, не зникала у батьківському
+         лістингу, куди її товари теж потрапляють (ADR-001, category_scope). Інакше фасет мав би
+         ненульовий лічильник і при цьому не показувався — найгірший з можливих станів.
+
+    ⚠️ ВІРТУАЛЬНА КАТЕГОРІЯ («Уцінка», «Акції» — `virtual_tokens`) повертає ПОРОЖНЮ гілку, і це
+       свідомий сигнал «відсів вимкнути», а не «сховати все». Її лістинг — це товари з УСЬОГО
+       дерева, зібрані по токену (listing.category_scope), FK-зв'язку з категорією немає взагалі.
+       Рахувати їй гілку по `path` означало б branch = {сама Уцінка} — і жодна прив'язана
+       характеристика туди б не влізла: сторінка втратила б майже всі фасети при ненульових
+       лічильниках. Саме той «найгірший стан», від якого захищає правило нащадків.
+    """
+    if category.virtual_tokens:
+        return frozenset()
+
+    segments = category.path.split("/")
+    ancestor_paths = ["/".join(segments[: i + 1]) for i in range(len(segments))]
+    return frozenset(
+        Category.objects.filter(
+            Q(path__in=ancestor_paths) | Q(path__startswith=f"{category.path}/")
+        ).values_list("id", flat=True)
+    )
+
+
 def build_facet_groups(
     counts: dict[str, dict[str, int]],
     selected: dict[str, list[str]],
     meta: dict[str, dict[str, Any]],
     lang: str,
+    category: Category | None = None,
 ) -> list[dict[str, Any]]:
     """Збирає фасети для відповіді.
 
@@ -281,8 +317,16 @@ def build_facet_groups(
     ніколи не з'явиться варіант, під яким нуль товарів (класичне «Bosch (0)», по якому клікають
     і отримують порожньо). Виняток — ОБРАНІ значення: вони показуються завжди, навіть з нулем,
     інакше галочка, яку користувач щойно поставив, зникала б у нього з-під курсора.
+
+    ⚡ `category` вмикає прив'язку `Attribute.categories` («у яких категоріях показувати»).
+       Поле існувало в моделі й в адмінці від початку, але НЕ ЧИТАЛОСЬ НІДЕ: контент-менеджер
+       розставляв галочки і не отримував нічого. Тепер вони працюють.
+
+    ⚠️ Прив'язка вміє ТІЛЬКИ ХОВАТИ зайве, але не показувати те, чого немає: список фасетів
+       усе одно будується з реально знайдених токенів. Інакше повернулося б «Bosch (0)».
     """
     groups: list[dict[str, Any]] = []
+    branch: frozenset[int] | None = None
 
     for code, values_count in counts.items():
         info = meta.get(code)
@@ -292,6 +336,22 @@ def build_facet_groups(
             continue
 
         chosen = selected.get(code, [])
+
+        allowed: frozenset[int] = info.get("categories") or frozenset()
+        # ⚠️ `not chosen` — НЕ дрібниця. Сховати фасет, значення якого вже стоїть у query-string,
+        #    означає зробити фільтр НЕВИДИМИМ: `parse_facet_params` розбирає параметри по повному
+        #    meta (api.py), тож `listing` його чесно накладе — а в сайдбарі й у чипах «Активні
+        #    фільтри» (вони будуються ТІЛЬКИ з facets[]) його не буде. Покупець зі старого
+        #    посилання побачив би 3 товари замість 40 і не мав би де зняти галочку. Це рівно той
+        #    інваріант, що описаний вище: обране показується завжди.
+        if allowed and not chosen and category is not None:
+            # Запит по дереву робимо ЛІНИВО — лише коли хоч одна характеристика реально
+            # має прив'язку. Немає прив'язок — немає й зайвого SELECT.
+            if branch is None:
+                branch = category_branch_ids(category)
+            if branch and allowed.isdisjoint(branch):
+                continue
+
         present = set(values_count) | set(chosen)
         if not present:
             continue

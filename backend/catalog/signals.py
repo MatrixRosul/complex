@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from django.db.models.signals import post_delete, post_save, pre_save
+from django.db.models.signals import m2m_changed, post_delete, post_save, pre_save
 from django.dispatch import receiver
 
 from catalog.models import (
@@ -50,6 +50,17 @@ _WATCHED = (Category, Attribute, AttributeGroup, AttributeOption, Unit, Brand, C
 @receiver(post_delete, sender=Country)
 def _invalidate(sender, **kwargs) -> None:
     invalidate_catalog_cache()
+
+
+# ⚠️ ОКРЕМИЙ сигнал на `Attribute.categories` («у яких категоріях показувати фасет»).
+#    post_save на Attribute тут НЕ РЯТУЄ: адмінка спершу зберігає сам об'єкт (post_save →
+#    кеш знявся), а M2M пише ПІСЛЯ цього — тобто наступний запит одразу перезаливає кеш
+#    старою прив'язкою, і замовник бачить «поставив галочку, фільтр не зник». Це та сама
+#    пастка, що й з порядком характеристик.
+@receiver(m2m_changed, sender=Attribute.categories.through)
+def _invalidate_attr_categories(sender, action, **kwargs) -> None:
+    if action in ("post_add", "post_remove", "post_clear"):
+        invalidate_catalog_cache()
 
 
 # ---------------------------------------------------------------------------

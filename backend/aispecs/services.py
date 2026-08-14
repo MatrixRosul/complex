@@ -194,6 +194,24 @@ def _to_decimal(spec: dict) -> Decimal | None:
         return None
 
 
+def _drop_previous(product, attr: Attribute) -> int:
+    """Видалити попереднє НЕ-ручне значення й ПОВЕРНУТИ його `sort_order`.
+
+    Порядок характеристик у картці — власність контент-менеджера (він виставляє його
+    перетягуванням), а не ШІ. Перезапис значення не має його зачіпати.
+    """
+    previous = (
+        ProductAttributeValue.objects.filter(product=product, attribute=attr)
+        .exclude(source=ProductSource.MANUAL)
+        .values_list("sort_order", flat=True)
+        .first()
+    )
+    ProductAttributeValue.objects.filter(product=product, attribute=attr).exclude(
+        source=ProductSource.MANUAL
+    ).delete()
+    return previous or 0
+
+
 def _set_value(product, attr: Attribute, value_type: str, spec: dict, source: str) -> bool:
     """Записати одне значення. Повертає True, якщо записали; False — якщо пропустили."""
     # ручне значення людини недоторкане
@@ -202,9 +220,11 @@ def _set_value(product, attr: Attribute, value_type: str, spec: dict, source: st
     ).exists():
         return False
     # прибираємо попереднє НЕ-ручне значення цього атрибута (idempotent re-apply)
-    ProductAttributeValue.objects.filter(product=product, attribute=attr).exclude(
-        source=ProductSource.MANUAL
-    ).delete()
+    # ⚠️ sort_order ПЕРЕНОСИМО на новий рядок. Тут delete+create, а не update, і без цього
+    #    «Застосувати» на ШІ-джобі мовчки стирало порядок, виставлений перетягуванням у картці
+    #    (новий рядок отримував дефолтний 0 і стрибав нагору групи). Захист `source != MANUAL`
+    #    від цього не рятує: інлайн характеристик ставить source=SHEET, а не MANUAL.
+    order = _drop_previous(product, attr)
 
     raw = (spec.get("source_url") or "")[:500]
 
@@ -213,7 +233,12 @@ def _set_value(product, attr: Attribute, value_type: str, spec: dict, source: st
         if dec is None:
             return False
         ProductAttributeValue.objects.create(
-            product=product, attribute=attr, value_number=dec, source=source, raw_value=raw
+            product=product,
+            attribute=attr,
+            value_number=dec,
+            source=source,
+            raw_value=raw,
+            sort_order=order,
         )
         return True
 
@@ -223,7 +248,12 @@ def _set_value(product, attr: Attribute, value_type: str, spec: dict, source: st
             return False
         opt = _get_option(attr, text)
         ProductAttributeValue.objects.create(
-            product=product, attribute=attr, option=opt, source=source, raw_value=raw
+            product=product,
+            attribute=attr,
+            option=opt,
+            source=source,
+            raw_value=raw,
+            sort_order=order,
         )
         return True
 
@@ -231,7 +261,12 @@ def _set_value(product, attr: Attribute, value_type: str, spec: dict, source: st
         text = (spec.get("text") or "").strip().casefold()
         val = text.startswith(("так", "yes", "є", "да"))
         ProductAttributeValue.objects.create(
-            product=product, attribute=attr, value_bool=val, source=source, raw_value=raw
+            product=product,
+            attribute=attr,
+            value_bool=val,
+            source=source,
+            raw_value=raw,
+            sort_order=order,
         )
         return True
 
@@ -241,7 +276,12 @@ def _set_value(product, attr: Attribute, value_type: str, spec: dict, source: st
         return False
     val = text[:500]
     pav = ProductAttributeValue.objects.create(
-        product=product, attribute=attr, value_string=val, source=source, raw_value=raw
+        product=product,
+        attribute=attr,
+        value_string=val,
+        source=source,
+        raw_value=raw,
+        sort_order=order,
     )
     pav.value_string_uk = val
     pav.save(update_fields=["value_string_uk"])
@@ -257,11 +297,9 @@ def _set_no_data(product, attr: Attribute, source: str) -> bool:
         product=product, attribute=attr, source=ProductSource.MANUAL
     ).exists():
         return False
-    ProductAttributeValue.objects.filter(product=product, attribute=attr).exclude(
-        source=ProductSource.MANUAL
-    ).delete()
+    order = _drop_previous(product, attr)
     pav = ProductAttributeValue.objects.create(
-        product=product, attribute=attr, value_string=NO_DATA, source=source
+        product=product, attribute=attr, value_string=NO_DATA, source=source, sort_order=order
     )
     pav.value_string_uk = NO_DATA
     pav.save(update_fields=["value_string_uk"])

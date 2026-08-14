@@ -1,6 +1,6 @@
 "use client";
 
-import { CreditCard } from "lucide-react";
+import { CreditCard, Store } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useT } from "@/i18n/provider";
 import { formatPrice } from "@/lib/format";
@@ -123,6 +123,33 @@ export function InstallmentBadge({
     >
       <CreditCard aria-hidden className="size-4 text-muted-foreground" />
       {t("product.installment", { n: payments })}
+    </span>
+  );
+}
+
+/**
+ * Бейдж «Доступний для самовивозу» (Сайт §5).
+ *
+ * ⚠️ ПОЗИТИВНА ознака, тому й малюємо ТІЛЬКИ коли вона є. Бейджа «самовивіз недоступний» не
+ * існує навмисно: більшість каталогу приїжджає від постачальників, і негативна позначка на
+ * кожній другій картці читалася б як попередження, а не як інформація.
+ *
+ * ⚠️ Стан приходить з бекенду вже готовим (`pickup_available` — проєкція з джерела прайсу).
+ * Фронт НЕ вгадує його ані з наявності, ані з бренду: «є на складі» і «можна забрати» — різні
+ * твердження, і збігаються вони не завжди.
+ */
+export function PickupBadge({ className }: { className?: string }) {
+  const t = useT();
+
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-xs font-semibold text-foreground",
+        className,
+      )}
+    >
+      <Store aria-hidden className="size-4 text-muted-foreground" />
+      {t("product.pickupAvailable")}
     </span>
   );
 }

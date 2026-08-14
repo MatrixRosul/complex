@@ -300,6 +300,8 @@
     "sectionsNav": "Разделы товара",
     "buy": "Купить",
     "buyOneClick": "Купить в 1 клик",
+    "buyOneClickShort": "В 1 клик",
+    "pickupAvailable": "Доступен самовывоз",
     "inCart": "В корзине",
     "goToCart": "Перейти в корзину",
     "notifyWhenAvailable": "Сообщить о наличии",

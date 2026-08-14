@@ -4,7 +4,7 @@ import type { Locale } from "@/i18n/config";
 import type { ProductDetail } from "@/lib/api/types";
 
 import { AvailabilityBadge } from "./availability-badge";
-import { ConditionBadge } from "./product-badges";
+import { ConditionBadge, PickupBadge } from "./product-badges";
 
 /**
  * ПЕРША ПЛИТКА правої колонки: бренд, модель, артикул, статус наявності.
@@ -110,6 +110,9 @@ export function IdentityPanel({
           variant="badge"
         />
         <ConditionBadge condition={product.condition} />
+        {/* Поруч із наявністю, а не в кутку фото: «є на складі» і «можна забрати» —
+            сусідні за змістом факти, покупець читає їх однією реплікою. */}
+        {product.pickup_available && <PickupBadge />}
       </div>
     </div>
   );

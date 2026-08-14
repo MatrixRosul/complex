@@ -18,7 +18,13 @@ import type { ProductListItem } from "@/lib/api/types";
 
 import { AvailabilityBadge } from "./availability-badge";
 import { Price } from "./price";
-import { ConditionBadge, DiscountBadge, InstallmentBadge, SwatchDots } from "./product-badges";
+import {
+  ConditionBadge,
+  DiscountBadge,
+  InstallmentBadge,
+  PickupBadge,
+  SwatchDots,
+} from "./product-badges";
 
 /**
  * Картка товару (DESIGN_SYSTEM §4.1).
@@ -136,11 +142,19 @@ export function ProductCard({
           розтягується до найвищої картки, а `flex-1` на <Link> вище з'їдає різницю —
           тож ціна з кнопкою в усіх картках рядка стоять рівно на одній лінії. Тобто
           заглушка була не потрібна навіть тоді, коли банер частинами з'явиться. */}
-      {product.installment_available && product.installment_max_payments ? (
-        <div className="mt-2">
-          <InstallmentBadge payments={product.installment_max_payments} />
+      {/* ⚠️ Той самий рядок, що й оплата частинами, і з тієї ж причини: обидва бейджі —
+          «умови покупки», обидва трапляються рідко, і кожен окремий блок коштував би
+          вертикального простору в КОЖНІЙ картці. `flex-wrap` — щоб у вузькій колонці
+          вони спали один під одного, а не виштовхнули один одного за рамку. */}
+      {(product.pickup_available ||
+        (product.installment_available && product.installment_max_payments)) && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {product.installment_available && product.installment_max_payments ? (
+            <InstallmentBadge payments={product.installment_max_payments} />
+          ) : null}
+          {product.pickup_available && <PickupBadge />}
         </div>
-      ) : null}
+      )}
 
       {/* ── Ціна + кнопка одним рядком (почерк jabko.ua) ──────────────────
           Ціна і дія стоять поруч, а не одне під одним: погляд не мусить стрибати

@@ -241,6 +241,21 @@ def parse_package_dims(raw: str) -> tuple[Decimal | None, Decimal | None, Decima
 # ---------------------------------------------------------------------------
 # Медіа-заглушки (щоб адмінка і мегаменю не показували битих картинок)
 # ---------------------------------------------------------------------------
+def _ranked(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Впорядкувати рядки specs_json і проставити "s" — позицію ВСЕРЕДИНІ групи (0,1,2…).
+
+    Дзеркало `sync.services.rebuild_denorm`: `"s"` там теж ранг, а не `Attribute.sort_order`.
+    Два незалежні писачі одного поля мусять класти в нього одне й те саме, інакше `/compare`
+    (він зводить рядки різних товарів в одну таблицю) міша́є дві різні шкали й переставляє
+    характеристики місцями.
+    """
+    ordered = sorted(rows, key=lambda row: (row["gs"], row["as"], row["code"]))
+    rank: dict[Any, int] = {}
+    for row in ordered:
+        row["s"] = rank[row["g"]] = rank.get(row["g"], -1) + 1
+    return ordered
+
+
 def ensure_icon(name: str, glyph_path: str, color: str) -> str:
     """SVG-емблема категорії. FileField + validate_icon дозволяє .svg (Pillow його не читає)."""
     rel = f"categories/icons/{name}.svg"
@@ -2891,7 +2906,10 @@ class Command(BaseCommand):
                 product=product,
                 attribute=attr,
                 source=ProductSource.MANUAL,
-                sort_order=attr.sort_order,
+                # ⚠️ sort_order НЕ задаємо: 0 означає «людина цього рядка не впорядковувала»,
+                #    і саме на цьому інваріанті тримається rebuild_denorm (нечіпані рядки йдуть
+                #    за Attribute.sort_order, перетягнуті — з 1..N попереду). Копіювати сюди
+                #    attr.sort_order означало б, що засіяний товар вдає впорядкованого руками.
                 raw_value=str(raw),
             )
             display_uk = display_ru = ""
@@ -2935,7 +2953,12 @@ class Command(BaseCommand):
             #    Одиниця клеїться до ЗНАЧЕННЯ, а не до назви. Фронт НІКОЛИ не конкатенує n + u.
             unit_uk = attr.unit.name_uk if attr.unit_id else ""
             unit_ru = attr.unit.name_ru if attr.unit_id else ""
-            base = {"code": code, "s": attr.sort_order}
+            # ⚠️ "as" — глобальний Attribute.sort_order (ним сортує /compare, бо там рядки
+            #    РІЗНИХ товарів в одній таблиці). "s" — позиція всередині групи ОДНОГО товару;
+            #    її проставляємо нижче, після сортування, бо до нього рангу ще не існує.
+            #    Це дзеркало sync.services.rebuild_denorm: два писачі одного поля мусять
+            #    класти в нього одне й те саме, інакше /compare міша́є дві різні шкали.
+            base = {"code": code, "as": attr.sort_order}
             specs_uk.append(
                 {
                     **base,
@@ -2975,8 +2998,8 @@ class Command(BaseCommand):
             tokens.append("sale:1")
 
         Product.objects.filter(pk=product.pk).update(
-            specs_json_uk=sorted(specs_uk, key=lambda x: (x["gs"], x["s"])),
-            specs_json_ru=sorted(specs_ru, key=lambda x: (x["gs"], x["s"])),
+            specs_json_uk=_ranked(specs_uk),
+            specs_json_ru=_ranked(specs_ru),
             filter_tokens=sorted(tokens),
             specs_num=nums,
             denorm_dirty=False,

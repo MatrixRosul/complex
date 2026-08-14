@@ -503,6 +503,39 @@ def _to_bool(raw: Any) -> bool:
     raise forms.ValidationError(f"«{raw}» — це не «Так» і не «Ні».")
 
 
+def _renumber_spec_order(product: Product) -> None:
+    """Перенумерувати характеристики товару з ОДИНИЦІ після ручного впорядкування.
+
+    ⚠️ ЗАРАДИ ЧОГО ЦЕ. Нам потрібен чіткий інваріант «sort_order = 0 означає, що людина цього
+       рядка не торкалась» — на ньому тримається `rebuild_denorm` (він ставить нечіпані рядки
+       ПІСЛЯ впорядкованих, а не перед ними). Але drag у unfold роздає індекси з НУЛЯ, тобто
+       перший же перетягнутий рядок отримував би 0 і вдавав нечіпаного. Тому після збереження
+       зсуваємо всю нумерацію на 1..N.
+
+    ⚠️ Тільки якщо порядок СПРАВДІ задавали (є хоч один ненульовий). Інакше кожне збереження
+       картки замороження б порядок назавжди — і нова характеристика з прайсу вже ніколи не
+       сіла б на своє місце за довідником, а падала б у кінець групи.
+
+    Порядок читаємо ТИМ САМИМ ключем, що й інлайн: одразу після drag значення 0..N-1 і є
+    порядком показу, тож перенумерація його лише зсуває, а не переставляє.
+    """
+    values = list(
+        product.attr_values.select_related("attribute", "attribute__group").order_by(
+            "attribute__group__sort_order", "sort_order", "attribute__sort_order", "id"
+        )
+    )
+    if not any(value.sort_order for value in values):
+        return
+
+    changed = []
+    for position, value in enumerate(values, start=1):
+        if value.sort_order != position:
+            value.sort_order = position
+            changed.append(value)
+    if changed:
+        ProductAttributeValue.objects.bulk_update(changed, ["sort_order"])
+
+
 class ProductAttributeValueInline(TabularInline, TranslationTabularInline):
     """Характеристики товару — джерело істини (EAV).
 
@@ -512,6 +545,20 @@ class ProductAttributeValueInline(TabularInline, TranslationTabularInline):
 
     ⚠️ Колонка значення ОДНА (ProductAttributeValueForm), а не п'ять — саме тому таблиця
        влазить у ширину екрана без горизонтального скролу.
+
+    ⚡ ПОРЯДОК — ПЕРЕТЯГУВАННЯМ, а числове поле сховане (`hide_ordering_field`). До цього тут
+       стояв голий інпут `sort_order`, і він БРЕХАВ: `rebuild_denorm` сортував характеристики
+       по `Attribute.sort_order` (глобальний порядок у довіднику) і `pav.sort_order` не читав
+       узагалі. Менеджер міняв числа, тиснув «Зберегти», денорм чесно перебудовувався — і на
+       картці не змінювалось НІЧОГО. Тепер ключ сортування наскрізний: `ordering` тут,
+       `rebuild_denorm` і `grouped_specs` впорядковані однаково.
+
+    ⚠️ Перетягнути рядок В ІНШУ ГРУПУ не можна: групу задає сама характеристика
+       (`Attribute.group`), а ключ починається з `group.sort_order`. Кинеш «Висоту» між рядками
+       «Управління» — після перезавантаження вона повернеться до своєї групи, але СТАНЕ В НІЙ
+       ОСТАННЬОЮ: drag роздає наскрізні індекси по всій таблиці, тож рядок принесе з собою
+       номер, більший за всіх сусідів по рідній групі. Групи переставляються в довіднику
+       «Групи характеристик» (там drag теж є).
     """
 
     model = ProductAttributeValue
@@ -520,7 +567,11 @@ class ProductAttributeValueInline(TabularInline, TranslationTabularInline):
     tab = True
     show_count = True
     autocomplete_fields = ("attribute",)
-    ordering = ("attribute__group__sort_order", "attribute__sort_order", "sort_order", "id")
+    ordering_field = "sort_order"
+    hide_ordering_field = True
+    # ⚠️ Ключ мусить збігатися з ключем у sync.services.rebuild_denorm (див. докстрінг):
+    #    порядок в адмінці ≠ порядок на сайті — це та сама скарга, що й у test_spec_order.
+    ordering = ("attribute__group__sort_order", "sort_order", "attribute__sort_order", "id")
     fields = (
         "attribute",
         "attr_group",
@@ -769,6 +820,9 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
         "source_category_ext_id",
         "price_source",
         "winning_offer",
+        # Проєкція з PriceSource.pickup_available — редагувати на товарі безглуздо,
+        # наступний прогін перезапише. Керується на джерелі прайсу.
+        "pickup_available",
         "last_seen_run",
         "synced_at",
         "denorm_at",
@@ -883,13 +937,16 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
                     "source_category_ext_id",
                     "price_source",
                     "winning_offer",
+                    "pickup_available",
                     "name_normalized",
                     "last_seen_run",
                     "synced_at",
                     "denorm_at",
                     "denorm_state",
                 ),
-                "description": "Заповнює синхронізація. Руками не редагується.",
+                "description": "Заповнює синхронізація. Руками не редагується. "
+                "«Доступний для самовивозу» береться з прайсу, з якого приїхав товар — "
+                "керується галочкою на самому джерелі прайсу, а не тут.",
             },
         ),
     )
@@ -1054,8 +1111,17 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
         else:
             super().save_formset(request, form, formset, change)
 
+        if formset.model is ProductAttributeValue:
+            _renumber_spec_order(form.instance)
+
         if formset.model in (ProductImage, ProductAttributeValue, VariantItem, RelatedGroupItem):
             Product.objects.filter(pk=form.instance.pk).update(denorm_dirty=True)
+            # ⚠️ Перебудувати ОДРАЗУ, а не чекати beat. `heal_denorm` ходить раз на 5 хвилин —
+            #    менеджер перетягнув характеристики, зберіг, пішов дивитись картку і побачив
+            #    старий порядок. Це та сама «кнопка вдає роботу», тільки із затримкою замість
+            #    «ніколи». on_commit — щоб таска не побачила незакомічену транзакцію.
+            product_id = form.instance.pk
+            transaction.on_commit(lambda: rebuild_product_denorm.delay([product_id]))
 
     # -- масові дії --------------------------------------------------------
     @admin.action(description="Додати в «Хіти продажів» (головна)")
@@ -1735,17 +1801,21 @@ class AttributeAdmin(ModelAdmin, TabbedTranslationAdmin):
         (
             "Фільтрація",
             {
-                "fields": ("is_filterable", "filter_widget", "range_buckets"),
+                "fields": ("is_filterable", "filter_widget", "range_buckets", "categories"),
                 "description": "Фільтруються ТІЛЬКИ характеристики — опис товару у фасети не "
                 "потрапляє ніколи. Характеристики, створені синком автоматично, приходять з "
                 "<code>is_filterable = ✗</code>: вони одразу видно в картці, але у фільтри "
                 "потрапляють лише після вашого схвалення. Це те, що рятує фасети від сміття "
-                "(«Sharp» vs «SHARP»).",
+                "(«Sharp» vs «SHARP»).<br>"
+                "<b>Категорії</b> — у яких розділах каталогу показувати цей фільтр. Порожньо = "
+                "у всіх; прив'язка до батьківської категорії діє і на підкатегорії. "
+                "Фільтр можна тільки ПРИБРАТИ звідти, де він зайвий: додати його в категорію, "
+                "де під нього немає товарів, не вийде — фасет з нулем результатів не показується.",
             },
         ),
         (
             "Показ",
-            {"fields": ("show_in_card", "is_comparable", "categories")},
+            {"fields": ("show_in_card", "is_comparable")},
         ),
         (
             "Службова роль",

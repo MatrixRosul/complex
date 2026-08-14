@@ -300,6 +300,8 @@
     "sectionsNav": "Розділи товару",
     "buy": "Купити",
     "buyOneClick": "Купити в 1 клік",
+    "buyOneClickShort": "В 1 клік",
+    "pickupAvailable": "Доступний для самовивозу",
     "inCart": "У кошику",
     "goToCart": "Перейти в кошик",
     "notifyWhenAvailable": "Повідомити про наявність",

@@ -205,7 +205,18 @@ class PriceSourceAdmin(ModelAdmin):
     inlines = (PriceSheetInline, SpecSheetInline)
 
     fieldsets = (
-        ("Джерело", {"fields": ("code", "name", "kind", "is_primary", "is_active")}),
+        (
+            "Джерело",
+            {
+                "fields": ("code", "name", "kind", "is_primary", "pickup_available", "is_active"),
+                "description": (
+                    "«Доступний самовивіз» проставляється на КОЖЕН товар цього джерела при "
+                    "наступному синку — на самій картці товару цю галочку не ставлять. "
+                    "Це окрема ознака від «Власний склад»: буває транзитний склад без видачі "
+                    "і буває партнерська точка видачі, яка нашим складом не є."
+                ),
+            },
+        ),
         (
             "Пріоритет і ціна",
             {

@@ -62,7 +62,11 @@ COLLECTIONS_TTL: Final[int] = 300  # 5 хв
 #    помилки в логах. Зміна префікса робить старий кеш недосяжним миттєво.
 #    Правило на майбутнє: змінив форму вузла в `_serialize` — підніми версію тут.
 _TREE_PREFIX: Final[str] = "cat:tree:v2"
-_FACET_META_PREFIX: Final[str] = "facets:meta"
+# ⚠️ Те саме правило, що й для дерева, і з тієї ж причини. `v2` тут з'явився, коли в метадані
+#    фасета додався ключ `categories` (прив'язка фільтра до категорій). Без підняття версії
+#    старий словник без цього ключа жив би ще годину, `info.get("categories")` повертав би None,
+#    відсіву не було б — і перша ж перевірка після деплою дала б «поставив галочку, не працює».
+_FACET_META_PREFIX: Final[str] = "facets:meta:v2"
 _COLLECTIONS_PREFIX: Final[str] = "cat:collections"
 _BRANDS_KEY: Final[str] = "cat:brands"
 

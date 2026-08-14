@@ -116,6 +116,7 @@ class ProductListItemOut(Schema):
     order_lead_days: int | None = None
     condition: int
     is_featured: bool
+    pickup_available: bool = False
     installment_available: bool
     installment_max_payments: int | None = None
     main_image_url: str | None = None

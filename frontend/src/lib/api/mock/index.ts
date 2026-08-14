@@ -104,6 +104,10 @@ function toListItem(p: RawProduct, lang: ApiLang): ProductListItem {
     order_lead_days: p.order_lead_days,
     condition: p.condition,
     is_featured: p.is_featured,
+    // У моці ЄДИНЕ джерело прайсу — власний склад (як і в seed_demo, де один
+    // PriceSource з is_primary). Тому самовивіз доступний скрізь; щойно в даних
+    // з'явиться постачальник, це має стати полем RawProduct, а не константою.
+    pickup_available: true,
     installment_available: p.installment !== null,
     installment_max_payments: p.installment,
     main_image_url: productImages(p)[0]?.url ?? null,

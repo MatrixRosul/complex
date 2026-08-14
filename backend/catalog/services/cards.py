@@ -99,8 +99,11 @@ def grouped_specs(product: Product, lang: str) -> list[dict[str, Any]]:
     """specs_json → [{group, group_sort, rows: [{code, name, value, unit, display, vn}]}].
 
     Групування робить БЕКЕНД, а не фронт: порядок груп (`gs`) і порядок усередині групи (`s`)
-    — це дані з адмінки (AttributeGroup.sort_order / Attribute.sort_order), і фронт не має
-    права їх вигадувати.
+    — це дані з адмінки, і фронт не має права їх вигадувати.
+
+    ⚠️ `s` — це ПОЗИЦІЯ рядка в групі (0,1,2…), яку вже порахував `sync.services.rebuild_denorm`
+       по ключу (group.sort_order → pav.sort_order → attribute.sort_order). Тобто рішення про
+       порядок приймається рівно в одному місці; тут ми його ТІЛЬКИ зберігаємо.
     """
     specs = tr(product, "specs_json", lang) or []
     if not isinstance(specs, list):
@@ -126,6 +129,12 @@ def grouped_specs(product: Product, lang: str) -> list[dict[str, Any]]:
                 "display": spec_display(row),
                 "vn": row.get("vn"),
                 "sort": row.get("s") or 0,
+                # ⚡ ГЛОБАЛЬНИЙ порядок характеристики в довіднику — потрібен ЛИШЕ порівнянню
+                #   (compare_products), яке зводить рядки різних товарів в одну таблицю; на
+                #   картці він не використовується. Фолбек на "s" — для карток, перебудованих
+                #   до появи "as": там у "s" лежав саме Attribute.sort_order, тобто та сама
+                #   глобальна шкала. Завдяки цьому перехідний період не плутає порівняння.
+                "global_sort": row.get("as", row.get("s") or 0),
                 # ⚡ позиція в specs_json — тайбрейк замість назви (див. нижче).
                 "_pos": index,
             }
@@ -137,8 +146,7 @@ def grouped_specs(product: Product, lang: str) -> list[dict[str, Any]]:
         #   sort_order лежить на дефолті 100, тож ключ вироджувався в (0, name) і група
         #   перевпорядковувалась ЗА АЛФАВІТОМ — «Висота для монтажу» пролізала поперед
         #   «Управління», хоча в адмінці порядок правильний. specs_json уже складений
-        #   у потрібному порядку (sync.services.rebuild_denorm сортує по
-        #   group.sort_order → attribute.sort_order → attribute_id) — його треба зберегти,
+        #   у потрібному порядку (sync.services.rebuild_denorm) — його треба зберегти,
         #   а не вигадати новий (див. докстрінг).
         group["rows"].sort(key=lambda r: (r["sort"], r["_pos"]))
         for row in group["rows"]:
@@ -253,6 +261,7 @@ def list_item(product: Product, lang: str) -> dict[str, Any]:
         "order_lead_days": product.order_lead_days,
         "condition": product.condition,
         "is_featured": product.is_featured,
+        "pickup_available": product.pickup_available,
         "installment_available": product.installment_available,
         "installment_max_payments": product.installment_max_payments,
         "main_image_url": product.main_image_url or None,
@@ -342,16 +351,17 @@ def bulk_products(items: Iterable[tuple[int, int]], lang: str) -> dict[str, Any]
                 "installment_max_payments": product.installment_max_payments,
                 "is_active": product.is_active,
                 "main_image_url": product.main_image_url or None,
-                # ⚠️ Ці п'ять полів — не «про запас». /wishlist рендерить ТУ САМУ картку
+                # ⚠️ Ці шість полів — не «про запас». /wishlist рендерить ТУ САМУ картку
                 #    (ProductCard), що й каталог, і бере дані звідси. Без них у бажаннях
-                #    зникали б свотчі кольорів, бейдж «Уцінений» і строк «Під замовлення N днів» —
-                #    той самий товар виглядав би по-різному в каталозі й у бажаннях.
-                #    prefetch уже є в product_list_qs() — жодного зайвого запиту.
+                #    зникали б свотчі кольорів, бейдж «Уцінений», строк «Під замовлення N днів»
+                #    і позначка самовивозу — той самий товар виглядав би по-різному в каталозі
+                #    й у бажаннях. prefetch уже є в product_list_qs() — жодного зайвого запиту.
                 "brand": brand_dict(product),
                 "swatches": swatches(product),
                 "condition": product.condition,
                 "order_lead_days": product.order_lead_days,
                 "is_featured": product.is_featured,
+                "pickup_available": product.pickup_available,
             }
         )
 
@@ -408,7 +418,7 @@ def compare_products(ids: list[int], lang: str) -> dict[str, Any]:
                         "unit": row["unit"],
                         "group": group["group"],
                         "group_sort": group["group_sort"],
-                        "sort": row["sort"],
+                        "sort": row["global_sort"],
                         # ⚡ як і в grouped_specs — тайбрейк позицією, не назвою.
                         "pos": len(rows),
                     }

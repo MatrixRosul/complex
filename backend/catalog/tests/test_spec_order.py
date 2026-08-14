@@ -8,8 +8,8 @@
    «в адмінці порядок нормальний, на сайті влізло між ними».
 
    `specs_json` уже складений у правильному порядку (rebuild_denorm сортує по
-   group.sort_order → attribute.sort_order → attribute_id), тому єдине, що має робити
-   рендер, — НЕ ЗІПСУВАТИ його. Тайбрейк — позиція в списку.
+   group.sort_order → pav.sort_order → attribute.sort_order → attribute_id), тому єдине, що має
+   робити рендер, — НЕ ЗІПСУВАТИ його. Тайбрейк — позиція в списку.
 """
 
 from __future__ import annotations
@@ -158,3 +158,166 @@ def test_unrelated_edit_leaves_products_alone(product: Product, attribute: Attri
     attribute.save()
 
     assert not _is_dirty(product)
+
+
+# ---------------------------------------------------------------------------
+# Порядок, виставлений перетягуванням У КАРТЦІ ТОВАРУ
+# ---------------------------------------------------------------------------
+#
+# ⚠️ ЧОМУ ЦЕ ОКРЕМИЙ БЛОК. Колонка «Порядок» в інлайні характеристик зберігалась у БД і не
+#    читалась НІДЕ: `rebuild_denorm` сортував лише по `Attribute.sort_order`. Тобто поле
+#    вдавало роботу — менеджер перетягував/правив числа, денорм чесно перебудовувався, а на
+#    картці порядок не мінявся жодного разу. Тести нижче тримають наскрізний ланцюг
+#    «інлайн → rebuild_denorm → grouped_specs».
+
+
+@pytest.fixture
+def three_specs(product: Product) -> list[ProductAttributeValue]:
+    """Три характеристики в одній групі з ОДНАКОВИМ Attribute.sort_order (дефолтні 100).
+
+    Саме так виглядає реальність: у переважної більшості характеристик глобальний порядок
+    не чіпали, тож розрізнити їх може тільки порядок усередині товару.
+    """
+    group = AttributeGroup.objects.create(name="Габарити", code="dims", sort_order=10)
+    values = []
+    for code, name in (("h", "Висота"), ("w", "Ширина"), ("d", "Глибина")):
+        attr = Attribute.objects.create(
+            name=name,
+            code=code,
+            group=group,
+            value_type=Attribute.ValueType.STRING,
+            sort_order=100,
+        )
+        attr.name_uk = name
+        attr.save()
+        values.append(
+            ProductAttributeValue.objects.create(product=product, attribute=attr, value_string="1")
+        )
+    product.specs_json = product.specs_json_uk = []
+    product.save(update_fields=["specs_json", "specs_json_uk"])
+    return values
+
+
+def _names(product: Product) -> list[str]:
+    product.refresh_from_db()
+    return [row["name"] for row in grouped_specs(product, "uk")[0]["rows"]]
+
+
+def test_pav_sort_order_drives_card_order(
+    product: Product, three_specs: list[ProductAttributeValue]
+) -> None:
+    """Головне: порядок з інлайна доїжджає до картки. Без цього drag&drop — декорація.
+
+    Нумерація з ОДИНИЦІ — не примха тесту, а інваріант: 0 зарезервований під «не чіпали»
+    (див. `_renumber_spec_order` в адмінці й тест про нову характеристику нижче).
+    """
+    from sync.services import rebuild_denorm
+
+    height, width, depth = three_specs
+    for pav, order in ((depth, 1), (height, 2), (width, 3)):
+        ProductAttributeValue.objects.filter(pk=pav.pk).update(sort_order=order)
+
+    rebuild_denorm([product.pk])
+
+    assert _names(product) == ["Глибина", "Висота", "Ширина"]
+
+
+def test_untouched_order_falls_back_to_attribute_sort_order(
+    product: Product, three_specs: list[ProductAttributeValue]
+) -> None:
+    """Поки нічого не перетягували (усі pav.sort_order = 0) — працює порядок довідника."""
+    from sync.services import rebuild_denorm
+
+    height, width, depth = three_specs
+    Attribute.objects.filter(pk=width.attribute_id).update(sort_order=10)
+    Attribute.objects.filter(pk=height.attribute_id).update(sort_order=20)
+    Attribute.objects.filter(pk=depth.attribute_id).update(sort_order=30)
+
+    rebuild_denorm([product.pk])
+
+    assert _names(product) == ["Ширина", "Висота", "Глибина"]
+
+
+def test_new_spec_lands_after_the_ordered_ones(
+    product: Product, three_specs: list[ProductAttributeValue]
+) -> None:
+    """🔴 Нова характеристика від синку не має лізти НА ВЕРХ впорядкованої групи.
+
+    Синк створює рядок з дефолтним sort_order=0. Якби 0 просто вважався «дуже маленьким»,
+    кожна нова характеристика щопрогону сідала б поверх усього, що менеджер розставив.
+    Тому 0 означає «не чіпали» і йде ПІСЛЯ впорядкованих (де порядок вирішує довідник).
+    """
+    from sync.services import rebuild_denorm
+
+    height, width, depth = three_specs
+    for pav, order in ((depth, 1), (height, 2), (width, 3)):
+        ProductAttributeValue.objects.filter(pk=pav.pk).update(sort_order=order)
+
+    group = height.attribute.group
+    newcomer = Attribute.objects.create(
+        name="Клас енергоефективності",
+        code="energy",
+        group=group,
+        value_type=Attribute.ValueType.STRING,
+        sort_order=1,  # у довіднику він ПЕРШИЙ — і все одно має опинитись у кінці
+    )
+    newcomer.name_uk = "Клас енергоефективності"
+    newcomer.save()
+    ProductAttributeValue.objects.create(product=product, attribute=newcomer, value_string="A")
+
+    rebuild_denorm([product.pk])
+
+    assert _names(product) == ["Глибина", "Висота", "Ширина", "Клас енергоефективності"]
+
+
+def test_compare_uses_global_order_not_per_product_rank(
+    product: Product, three_specs: list[ProductAttributeValue]
+) -> None:
+    """🔴 /compare зводить рядки РІЗНИХ товарів — локальні ранги там мішати не можна.
+
+    У товара A «Глибина» має ранг 2, у товара B «Вага» — ранг 1. Якби порівняння сортувало по
+    рангу, «Вага» втиснулася б поперед «Глибини». Порівняння мусить іти за довідником ("as").
+    """
+    from catalog.services.cards import compare_products
+    from sync.services import rebuild_denorm
+
+    height, width, depth = three_specs
+    group = height.attribute.group
+    for pav, order in (
+        (height.attribute_id, 10),
+        (width.attribute_id, 20),
+        (depth.attribute_id, 30),
+    ):
+        Attribute.objects.filter(pk=pav).update(sort_order=order)
+
+    weight = Attribute.objects.create(
+        name="Вага",
+        code="weight",
+        group=group,
+        value_type=Attribute.ValueType.STRING,
+        sort_order=40,
+    )
+    weight.name_uk = "Вага"
+    weight.save()
+
+    # Товар B має лише «Висоту» і «Вагу» — тобто у «Ваги» локальний ранг 1, як у «Ширини» в A.
+    other = Product(
+        sku="X2",
+        name="Тест 2",
+        slug="test-2",
+        category=product.category,
+        base_price=Decimal("1000"),
+        price=Decimal("1000"),
+    )
+    other.name_uk, other.slug_uk = "Тест 2", "test-2"
+    other.save()
+    ProductAttributeValue.objects.create(
+        product=other, attribute=height.attribute, value_string="1"
+    )
+    ProductAttributeValue.objects.create(product=other, attribute=weight, value_string="1")
+
+    rebuild_denorm([product.pk, other.pk])
+
+    rows = compare_products([product.pk, other.pk], "uk")["groups"][0]["rows"]
+
+    assert [row["name"] for row in rows] == ["Висота", "Ширина", "Глибина", "Вага"]

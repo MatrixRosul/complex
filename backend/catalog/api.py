@@ -234,7 +234,7 @@ def _catalog_payload(
         "page": result["page"],
         "page_size": result["page_size"],
         "pages": result["pages"],
-        "facets": build_facet_groups(result["counts"], filters.selected, meta, lang),
+        "facets": build_facet_groups(result["counts"], filters.selected, meta, lang, category),
         "price_range": result["price_range"],
         "category": category_out,
         "breadcrumbs": [_crumb(c, lang) for c in result["breadcrumbs"]],

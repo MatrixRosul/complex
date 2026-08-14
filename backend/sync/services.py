@@ -1138,7 +1138,8 @@ SELECT DISTINCT ON (o.sku)
        o.brand_raw, o.country_raw, o.mpn,
        o.sku_is_surrogate,
        (o.sku_is_surrogate OR cardinality(o.photo_urls) = 0) AS is_incomplete,
-       ps.id AS price_source_id, ps.price_markup_percent AS markup, ps.overwrite_names
+       ps.id AS price_source_id, ps.price_markup_percent AS markup, ps.overwrite_names,
+       ps.pickup_available
 FROM   sync_supplieroffer o
 JOIN   sync_pricesource  ps ON ps.id = o.price_source_id
 WHERE  o.is_active AND ps.is_active AND o.sku = ANY(%(skus)s)
@@ -1176,6 +1177,7 @@ INSERT INTO catalog_product (
     usd_rate_used, price_updated_at, price_locked, availability_locked,
     availability, order_lead_days, stock_qty,
     package_dims_source, is_active, installment_available, hotline_enabled, is_featured,
+    pickup_available,
     condition, condition_note, condition_note_uk,
     source, price_source_id, winning_offer_id, last_seen_run, synced_at,
     specs_json, specs_json_uk, filter_tokens, specs_num, main_image_url,
@@ -1196,6 +1198,7 @@ SELECT w.sku, w.sku_is_surrogate, w.is_incomplete, w.mpn, '',
        CASE WHEN w.source_currency = 'USD' THEN %(rate)s END, clock_timestamp(), false, false,
        w.availability, w.order_lead_days, w.stock_qty,
        '', (NOT c.is_service AND NOT w.is_incomplete), false, c.hotline_enabled_default, false,
+       w.pickup_available,
        0, '', '',
        'sheet', w.price_source_id, w.offer_id, %(run_id)s, clock_timestamp(),
        '[]'::jsonb, '[]'::jsonb, ARRAY[]::varchar(80)[], '{}'::jsonb, '',
@@ -1300,6 +1303,12 @@ _UPDATE_SERVICE_SQL = """
 UPDATE catalog_product p SET
     price_source_id        = w.price_source_id,
     winning_offer_id       = w.offer_id,
+    -- ⚠️ САМЕ ТУТ, разом з price_source_id, а не в блоці наявності. Самовивіз — властивість
+    --    ДЖЕРЕЛА, а не рядка прайсу: щойно товар перемкнувся на іншого постачальника (або
+    --    адмін зняв галочку на джерелі), ознака мусить поїхати за ним у той самий прогін.
+    --    Блок «службові» виконується для КОЖНОГО товару, включно з price_locked, — тобто
+    --    розсинхрону «джерело каже одне, картка інше» не буває за побудовою.
+    pickup_available       = w.pickup_available,
     source_category_ext_id = w.category_ext_id,
     last_seen_run          = %(run_id)s,
     synced_at              = clock_timestamp(),
@@ -2992,9 +3001,27 @@ def rebuild_denorm(product_ids: Sequence[int]) -> int:
         tokens: list[str] = []
         nums: dict[str, float] = {}
 
+        # ⚡ pav.sort_order ПЕРЕД attribute.sort_order — це порядок, виставлений перетягуванням
+        #   у картці КОНКРЕТНОГО товару, і він має бити глобальний порядок довідника.
+        #   Раніше pav.sort_order не читався взагалі: колонка «Порядок» в інлайні зберігалась
+        #   у БД і не впливала ні на що (див. ProductAttributeValueInline).
+        #
+        # ⚠️ `0 = НЕ ЧІПАЛИ` — окремий ступінь ключа, а не просто мале число. Перетягнуті рядки
+        #   нумеруються з ОДИНИЦІ (ProductAdmin.save_formset їх перенумеровує саме заради цього),
+        #   тож 0 лишається тільки в тих, кого людина не торкалась. Без цього ступеня нова
+        #   характеристика, яку приніс синк (вона створюється з дефолтним 0), лізла б НА ВЕРХ
+        #   групи, поверх усього, що менеджер розставив, — і так на кожному прогоні.
+        #   Тепер вона осідає після впорядкованих, на своєму місці за довідником.
+        group_rank: dict[str, int] = {}
         for pav in sorted(
             product.attr_values.all(),
-            key=lambda p: (p.attribute.group.sort_order, p.attribute.sort_order, p.attribute_id),
+            key=lambda p: (
+                p.attribute.group.sort_order,
+                0 if p.sort_order else 1,
+                p.sort_order,
+                p.attribute.sort_order,
+                p.attribute_id,
+            ),
         ):
             attr = pav.attribute
             unit_uk = getattr(attr.unit, "name_uk", None) or (attr.unit.name if attr.unit else "")
@@ -3017,14 +3044,24 @@ def rebuild_denorm(product_ids: Sequence[int]) -> int:
             if not value_uk:
                 continue
 
-            # ⚡ "s" = Attribute.sort_order — порядок характеристики ВСЕРЕДИНІ групи.
-            #   Без нього cards.py сортує рядки по (0, name), тобто за алфавітом,
-            #   і порядок з адмінки на сайт не доїжджає.
+            # ⚡ "s" = ПОЗИЦІЯ рядка всередині групи (0,1,2…), а не Attribute.sort_order.
+            #   Раніше сюди клався глобальний sort_order з довідника — і у 95% характеристик
+            #   він лежав на дефолті 100, тож ключ у cards.py вироджувався і група
+            #   перевпорядковувалась заново. Тепер порядок один раз вирішується ТУТ (з
+            #   урахуванням pav.sort_order), а cards.py його лише зберігає, а не переграє.
+            rank = group_rank[attr.group.name] = group_rank.get(attr.group.name, -1) + 1
             base = {
                 "code": attr.code,
                 "g": attr.group.name,
                 "gs": attr.group.sort_order,
-                "s": attr.sort_order,
+                "s": rank,
+                # ⚠️ "as" — ГЛОБАЛЬНИЙ Attribute.sort_order, і він тут не про картку.
+                #   "s" (ранг) міряється ВСЕРЕДИНІ одного товару, тому порівнювати його між
+                #   товарами не можна: у товару A «Глибина» має ранг 2, у товару B «Вага» теж
+                #   може мати 1 — і в /compare рядки різних товарів перемішалися б у чужому
+                #   порядку. Порівняння зводить рядки кількох товарів в одну таблицю, і йому
+                #   потрібна шкала, спільна для всіх, — оце вона (cards.compare_products).
+                "as": attr.sort_order,
             }
             specs_uk.append(
                 base

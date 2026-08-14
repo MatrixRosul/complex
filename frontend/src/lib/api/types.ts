@@ -151,6 +151,8 @@ export type ProductListItem = {
   order_lead_days: number | null;
   condition: Condition;
   is_featured: boolean;
+  /** Забрати з нашого складу. Ознака ДЖЕРЕЛА прайсу, проєктується синком. */
+  pickup_available: boolean;
   installment_available: boolean;
   installment_max_payments: number | null;
   main_image_url: string | null;

@@ -287,3 +287,51 @@ def test_untouched_row_survives_value_type_change(product: Product, group: Attri
 
     pav.refresh_from_db()
     assert pav.value_string == "2.4 кВт"
+
+
+# ---------------------------------------------------------------------------
+# Порядок рядків: 0 мусить лишатись ознакою «людина не чіпала»
+# ---------------------------------------------------------------------------
+#
+# ⚠️ Drag у unfold роздає індекси З НУЛЯ (sortRecords у unfold/js/app.js). Якби ми лишили їх
+#    як є, перший же перетягнутий рядок мав би sort_order=0 і був би невідрізнимий від рядка,
+#    якого ніхто не торкався. А на цій відмінності тримається rebuild_denorm: нечіпані рядки
+#    він ставить ПІСЛЯ впорядкованих, щоб нова характеристика з прайсу не лізла на верх групи.
+#    Тому після збереження нумерація зсувається на 1..N.
+
+
+def test_drag_order_is_renumbered_from_one(product: Product, group: AttributeGroup) -> None:
+    from catalog.admin import _renumber_spec_order
+
+    first = _attr(group, "a", "Перша", VT.STRING)
+    second = _attr(group, "b", "Друга", VT.STRING)
+    pav_a = ProductAttributeValue.objects.create(
+        product=product, attribute=first, value_string="1", sort_order=0
+    )
+    pav_b = ProductAttributeValue.objects.create(
+        product=product, attribute=second, value_string="2", sort_order=1
+    )
+
+    _renumber_spec_order(product)
+
+    pav_a.refresh_from_db()
+    pav_b.refresh_from_db()
+    assert (pav_a.sort_order, pav_b.sort_order) == (1, 2)
+
+
+def test_untouched_product_is_not_frozen_by_saving(product: Product, group: AttributeGroup) -> None:
+    """Збереження картки БЕЗ перетягування не має заморожувати порядок.
+
+    Інакше кожен «Зберегти» проставляв би всім рядкам явні номери, і нова характеристика
+    з прайсу вже ніколи не сіла б на своє місце за довідником — падала б у кінець групи.
+    """
+    from catalog.admin import _renumber_spec_order
+
+    for code, name in (("a", "Перша"), ("b", "Друга")):
+        ProductAttributeValue.objects.create(
+            product=product, attribute=_attr(group, code, name, VT.STRING), value_string="1"
+        )
+
+    _renumber_spec_order(product)
+
+    assert list(product.attr_values.values_list("sort_order", flat=True)) == [0, 0]

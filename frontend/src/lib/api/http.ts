@@ -161,6 +161,7 @@ function adaptListItem(p: WireProductListItem): ProductListItem {
     order_lead_days: p.order_lead_days,
     condition: asCondition(p.condition),
     is_featured: p.is_featured,
+    pickup_available: p.pickup_available,
     installment_available: p.installment_available,
     installment_max_payments: p.installment_max_payments,
     main_image_url: mediaUrl(p.main_image_url),

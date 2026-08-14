@@ -873,7 +873,11 @@ def _tool_get_facets(data: dict[str, Any], lang: str) -> ToolOutcome:
     result = listing.list_catalog(filters)
 
     groups: list[dict[str, Any]] = []
-    for group in build_facet_groups(result["counts"], {}, meta, lang):
+    # ⚠️ `category` сюди передавати ОБОВ'ЯЗКОВО, попри те що фільтрів у нас тут немає: без нього
+    #    асистент бачить фасети, приховані в цій категорії (Attribute.categories), і будує на них
+    #    посилання через build_catalog_link. Покупець приземляється на сторінку, де фільтр діє,
+    #    а в сайдбарі його немає. Плюс асистент і сайт починають розповідати різні речі.
+    for group in build_facet_groups(result["counts"], {}, meta, lang, category):
         values = group["values"][:FACET_VALUES_LIMIT]
         item: dict[str, Any] = {
             "code": group["code"],
