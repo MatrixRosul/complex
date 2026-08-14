@@ -35,17 +35,23 @@ export function IdentityPanel({
 }) {
   const t = getT(locale);
 
+  /**
+   * ⚠️ БРЕНД — РЯДОК СПИСКУ, А НЕ ЗАГОЛОВОК ПЛИТКИ.
+   *
+   * Правка замовника: «до низу перенести модель повністю, а не просто продублювати
+   * бренд». Раніше плитка починалась великим «Whirlpool» (text-h3) — тобто повторювала
+   * одне слово з <h1>, що стояв вище, і не додавала нічого. Тепер над плиткою на ПК
+   * стоїть повна назва з моделлю (див. сітку в page.tsx), а всередині — три рівноцінні
+   * рядки ідентифікації: виробник, модель, артикул.
+   */
   const rows = [
+    { label: t("product.brand"), value: product.brand?.name },
     { label: t("product.model"), value: product.mpn },
     { label: t("product.article"), value: product.sku },
   ].filter((row) => row.value?.trim());
 
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
-      {product.brand && (
-        <span className="text-h3 text-foreground">{product.brand.name}</span>
-      )}
-
       {rows.length > 0 && (
         <dl className="flex flex-col gap-1.5">
           {rows.map((row) => (

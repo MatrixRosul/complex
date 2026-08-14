@@ -32,7 +32,14 @@ export type SectionNavItem = {
  * тобто одна CSS-властивість лікує обидва шляхи. Дублювати її тут числом = гарантовано
  * розсинхронити з реальною висотою шапки при наступній її правці.
  */
-export function SectionNav({ items }: { items: SectionNavItem[] }) {
+export function SectionNav({
+  items,
+  className,
+}: {
+  items: SectionNavItem[];
+  /** Місце бару в сітці картки товару задає сторінка — див. page.tsx, grid-rows. */
+  className?: string;
+}) {
   const t = useT();
   const [active, setActive] = useState<string | null>(null);
 
@@ -107,7 +114,10 @@ export function SectionNav({ items }: { items: SectionNavItem[] }) {
       // no-scrollbar + overflow-x-auto: на телефоні чотири пункти в рядок не влазять,
       // і горизонтальний свайп тут доречніший за перенос у два рядки — бар мусить
       // лишатись однорядковою смугою, інакше він з'їдає перший екран.
-      className="no-scrollbar flex gap-1 overflow-x-auto rounded-lg border border-border bg-card p-1.5"
+      className={cn(
+        "no-scrollbar flex gap-1 overflow-x-auto rounded-lg border border-border bg-card p-1.5",
+        className,
+      )}
       aria-label={t("product.sectionsNav")}
     >
       {items.map((item) => (
