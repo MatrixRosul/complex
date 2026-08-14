@@ -185,7 +185,7 @@ export default async function ProductPage({ params }: { params: Params }) {
        */}
       <div
         id="product-main"
-        className="grid scroll-mt-28 gap-4 lg:scroll-mt-52 lg:grid-cols-2 lg:grid-rows-[auto_auto_1fr] lg:gap-x-8"
+        className="grid scroll-mt-28 gap-3 lg:scroll-mt-52 lg:grid-cols-2 lg:grid-rows-[auto_auto_auto_1fr] lg:gap-4 lg:gap-x-8"
       >
         {/* ── Бар розділів — НАД ФОТО, як просив замовник («Сайт §4») ──────
             Свідомо НЕ липкий: шапка сайту вже займає 144 px і липне сама, другий липкий
@@ -194,13 +194,29 @@ export default async function ProductPage({ params }: { params: Params }) {
 
         <h1 className="text-h1 text-foreground lg:col-start-2 lg:row-start-2">{product.name}</h1>
 
+        {/* ── «Що це за прилад»: виробник, модель, артикул, наявність ──────────
+         *
+         * ⚠️ НА ТЕЛЕФОНІ — РЯДОК НАД ФОТО, НА ПК — ПЛИТКА В ПРАВІЙ КОЛОНЦІ. Тому блок
+         * винесено з правої колонки в саму сітку: інакше ці два місця не поєднати.
+         *
+         * Причина — прохання замовника «щоб на телефоні було видно і назву, і ціну».
+         * Плитка на 120 px стояла МІЖ фото і ціною, тобто відсувала ціну ще нижче за
+         * екран. Тим самим рядком над фото вона займає ~20 px і не стоїть на дорозі;
+         * саме так і на референсі (zhuk.ua: назва → «В наявності · Артикул» → фото).
+         */}
+        <IdentityPanel
+          product={product}
+          locale={locale}
+          className="lg:col-start-2 lg:row-start-3"
+        />
+
         <ProductGallery
           images={product.images}
           name={product.name}
-          className="lg:col-start-1 lg:row-span-2 lg:row-start-2"
+          className="lg:col-start-1 lg:row-span-3 lg:row-start-2"
         />
 
-        <div className="flex flex-col gap-4 lg:col-start-2 lg:row-start-3">
+        <div className="flex flex-col gap-4 lg:col-start-2 lg:row-start-4">
           {/* Перемикачі варіантів — узагальнені: кнопки АБО кружечки. */}
           {product.variant_groups.map((group) => (
             <VariantSwitcher
@@ -210,10 +226,7 @@ export default async function ProductPage({ params }: { params: Params }) {
             />
           ))}
 
-          {/* Плитка 1 — «що це за прилад»: бренд, модель, артикул, наявність. */}
-          <IdentityPanel product={product} locale={locale} />
-
-          {/* Плитка 2 — «скільки і як купити»: ціна, бейджі, кнопки. */}
+          {/* Плитка «скільки і як купити»: ціна, бейджі, кнопки. */}
           <BuyPanel product={product} />
 
           <DeliveryCalculator product={product} />
