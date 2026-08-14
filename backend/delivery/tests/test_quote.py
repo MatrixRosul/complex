@@ -9,11 +9,15 @@ from decimal import Decimal
 import pytest
 from django.core.cache import cache
 
+from core.models import SiteSettings
+from delivery.client import UZHHOROD_CITY_REF
 from delivery.models import DeliveryQuote, DimsSource, ServiceType
 from delivery.services.calculator import QuoteItem, Reason, quote
 from delivery.tests.conftest import (
+    KYIV_CITY_REF,
     KYIV_SETTLEMENT_REF,
     UZH_POSTOMAT_REF,
+    make_capturing_client,
     make_failing_client,
     make_json_client,
 )
@@ -188,6 +192,63 @@ def test_failure_is_never_cached(np_refs, np_box, breaker, np_client):
     assert r.ok is True
     assert r.cached is False
     assert r.cost == Decimal("539.5")
+
+
+def test_redelivery_goes_to_np_and_lives_in_the_cache_key(np_refs, np_box, breaker):
+    """🔴 Накладений платіж — це ІНША ціна доставки, і кеш не сміє їх плутати.
+
+    НП рахує `RedeliveryCalculate` окремою послугою (2% від суми, мінімум 20 грн). Якщо
+    параметр не долетить — покупець побачить ціну без комісії й доплатить у відділенні;
+    якщо він не потрапить у ключ кешу — перший розрахунок «з накладеним» роздасться всім
+    наступним покупцям на добу, вже без нього.
+    """
+    sent: list[dict] = []
+    client = make_capturing_client(sent, breaker, cost_redelivery="40")
+
+    with_rd = quote(
+        [QuoteItem(np_box, 1)],
+        settlement_ref=KYIV_SETTLEMENT_REF,
+        redelivery=Decimal("1500"),
+        client=client,
+    )
+
+    assert with_rd.ok is True
+    assert with_rd.cost_redelivery == Decimal("40")
+    assert sent[-1]["methodProperties"]["RedeliveryCalculate"] == {
+        "CargoType": "Money",
+        "Amount": "1500",
+    }
+
+    # Той самий кошик і місто, але БЕЗ накладеного платежу — інший запит, інший ключ.
+    without_rd = quote([QuoteItem(np_box, 1)], settlement_ref=KYIV_SETTLEMENT_REF, client=client)
+
+    assert without_rd.cached is False, "ціна з накладеним платежем віддалась запиту без нього"
+    assert "RedeliveryCalculate" not in sent[-1]["methodProperties"]
+
+
+def test_sender_city_comes_from_settings_and_busts_the_cache(
+    np_refs, np_box, site_settings, breaker
+):
+    """🔴 Місто відправника береться з адмінки, а не з константи — і воно в ключі кешу.
+
+    Магазин може почати відправляти з іншого міста (склад, філія). Тариф НП рахується
+    від пари міст, тож без міста відправника в ключі сайт ще добу показував би ціни зі
+    старого складу — дешевші або дорожчі, але завжди неправдиві.
+    """
+    sent: list[dict] = []
+    client = make_capturing_client(sent, breaker)
+
+    quote([QuoteItem(np_box, 1)], settlement_ref=KYIV_SETTLEMENT_REF, client=client)
+    assert sent[-1]["methodProperties"]["CitySender"] == UZHHOROD_CITY_REF
+
+    site_settings.np_sender_city_ref = KYIV_CITY_REF
+    site_settings.save()
+    SiteSettings.invalidate()
+
+    r = quote([QuoteItem(np_box, 1)], settlement_ref=KYIV_SETTLEMENT_REF, client=client)
+
+    assert r.cached is False, "склад переїхав, а ми віддали ціну зі старого міста"
+    assert sent[-1]["methodProperties"]["CitySender"] == KYIV_CITY_REF
 
 
 def test_analytics_row_is_sampled_not_written_every_time(np_refs, np_box, np_client, monkeypatch):

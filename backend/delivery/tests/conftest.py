@@ -7,6 +7,7 @@ httpx-транспорт-заглушка.
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 
 import httpx
@@ -68,6 +69,37 @@ def make_failing_client(breaker: CircuitBreaker, exc: Exception | None = None) -
     return NovaPoshtaClient(
         api_key="test-key",
         timeouts=Timeouts(connect=0.1, read=0.1, retries=0),
+        breaker=breaker,
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def make_capturing_client(
+    sent: list[dict],
+    breaker: CircuitBreaker | None = None,
+    *,
+    cost: str = "539.5",
+    cost_redelivery: str | None = None,
+) -> NovaPoshtaClient:
+    """Клієнт, який ЗАПАМ'ЯТОВУЄ, що саме пішло в НП, і відповідає валідним payload'ом.
+
+    Потрібен там, де важлива не відповідь, а ЗАПИТ: чи пішов CitySender з налаштувань,
+    чи додався RedeliveryCalculate. Фікстурний клієнт (`np_client`) для цього не годиться —
+    він віддає заготовлений JSON і взагалі не бачить параметрів.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        row: dict[str, str] = {"Cost": cost}
+        if cost_redelivery is not None:
+            row["CostRedelivery"] = cost_redelivery
+        return httpx.Response(
+            200, json={"success": True, "data": [row], "errors": [], "errorCodes": []}
+        )
+
+    return NovaPoshtaClient(
+        api_key="test-key",
+        timeouts=Timeouts(connect=1, read=1, retries=0),
         breaker=breaker,
         transport=httpx.MockTransport(handler),
     )
