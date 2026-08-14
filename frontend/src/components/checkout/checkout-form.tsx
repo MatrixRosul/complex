@@ -363,14 +363,20 @@ export function CheckoutForm() {
               </div>
 
               {deliveryMethod !== "np_courier" && warehouses.length > 0 && (
-                <label className="flex flex-col gap-1.5">
+                <label className="flex min-w-0 flex-col gap-1.5">
                   <span className="text-sm font-medium text-foreground">
                     {t("checkout.warehouse")}
                   </span>
+                  {/* ⚠️ `w-full min-w-0 truncate` — той самий розрив екрана, що й у
+                      калькуляторі доставки (див. components/delivery/delivery-calculator.tsx):
+                      нативний <select> бере ширину від найдовшого <option>, а назви відділень
+                      НП сягають 99 символів — на телефоні це розсовувало форму до ~845 px
+                      і браузер від'їжджав зумом. Правити треба В ОБОХ місцях: віджет один
+                      за змістом, але код різний. */}
                   <select
                     value={warehouseRef}
                     onChange={(e) => setWarehouseRef(e.target.value)}
-                    className="h-10 rounded-md border border-input bg-card px-2 text-sm focus-visible:border-ring focus-visible:outline-none"
+                    className="h-10 w-full min-w-0 truncate rounded-md border border-input bg-card px-2 text-sm focus-visible:border-ring focus-visible:outline-none"
                   >
                     {warehouses
                       .filter((w) =>

@@ -153,7 +153,10 @@ export function DeliveryCalculator({ product }: { product: ProductDetail }) {
   }
 
   return (
-    <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+    /* min-w-0 на самій плитці — друга лінія оборони до того ж розриву екрана: що б
+       широке не з'явилось усередині (довгий рядок НП, назва відділення), плитка
+       мусить лишатись у межах колонки, а не розсовувати сторінку. */
+    <section className="flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-card p-4">
       <h3 className="flex items-center gap-2 text-sm font-semibold text-foreground">
         <Truck aria-hidden className="size-4 text-muted-foreground" />
         {t("delivery.title")}
@@ -234,13 +237,28 @@ export function DeliveryCalculator({ product }: { product: ProductDetail }) {
       </div>
 
       {serviceType === "warehouse" && city && (
-        <label className="flex flex-col gap-1">
+        <label className="flex min-w-0 flex-col gap-1">
           <span className="text-xs text-muted-foreground">{t("delivery.warehouse")}</span>
           {warehouses.length > 0 ? (
+            /**
+             * ⚠️ `w-full min-w-0 truncate` — ЦЕ НЕ КОСМЕТИКА, А ЛІКИ ВІД РОЗЇХАНОГО ЕКРАНА.
+             *
+             * Нативний <select> без явної ширини бере її від НАЙДОВШОГО <option>. У НП це
+             * рядки на кшталт «Поштомат "Нова Пошта" №48508: вул. Академіка Шпеника
+             * (колишня Анкудінова),4(біля магазину "Автошок"» — 99 символів. Заміряно на
+             * телефоні 390 px: select розтягувався до 845 px, тягнув за собою плитку
+             * (879 px) і всю колонку, сторінка ставала ширшою за екран, і браузер
+             * від'їжджав зумом до 895 px — «розриває екран на широкий».
+             *
+             * `w-full` задає ширину від контейнера, `min-w-0` дозволяє блоку стиснутись
+             * ВУЖЧЕ за власний min-content (без нього огортаючі flex/grid однаково
+             * тримали б ширину найдовшого пункту), `truncate` обрізає вибраний рядок
+             * трикрапкою. Список у відкритому стані малює ОС — там текст видно повністю.
+             */
             <select
               value={warehouseRef}
               onChange={(e) => setWarehouseRef(e.target.value)}
-              className="h-10 rounded-md border border-input bg-card px-2 text-sm focus-visible:border-ring focus-visible:outline-none"
+              className="h-10 w-full min-w-0 truncate rounded-md border border-input bg-card px-2 text-sm focus-visible:border-ring focus-visible:outline-none"
             >
               {warehouses.map((w) => (
                 <option key={w.ref} value={w.ref}>

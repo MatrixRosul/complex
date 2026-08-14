@@ -216,7 +216,9 @@ export default async function ProductPage({ params }: { params: Params }) {
           className="lg:col-start-1 lg:row-span-3 lg:row-start-2"
         />
 
-        <div className="flex flex-col gap-4 lg:col-start-2 lg:row-start-4">
+        {/* min-w-0 — щоб широкий вміст усередині (нативний <select> з відділеннями НП
+            брав ширину від найдовшого пункту) не розсовував колонку й сторінку. */}
+        <div className="flex min-w-0 flex-col gap-4 lg:col-start-2 lg:row-start-4">
           {/* Перемикачі варіантів — узагальнені: кнопки АБО кружечки. */}
           {product.variant_groups.map((group) => (
             <VariantSwitcher
