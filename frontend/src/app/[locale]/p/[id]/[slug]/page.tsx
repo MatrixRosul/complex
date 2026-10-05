@@ -20,7 +20,7 @@ import { localePath, localeToApiLang, type Locale } from "@/i18n/config";
 type Params = Promise<{ locale: Locale; id: string; slug: string }>;
 
 /** ISR: ADR-023 — `revalidateTag('product:{id}:{lang}')` після синку + TTL як самозагоєння. */
-export const revalidate = 600;
+export const revalidate = 1800;
 
 export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
   const { locale, id, slug } = await params;

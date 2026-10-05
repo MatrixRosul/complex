@@ -39,6 +39,24 @@ export function isLocale(value: string): value is Locale {
 }
 
 /**
+ * Сегмент URL → мова для бекенда, або `null`, якщо це взагалі не локаль.
+ *
+ * ⚠️ НАВІЩО ОКРЕМА ФУНКЦІЯ, якщо є `localeToApiLang`. Роут `/[locale]` матчить БУДЬ-ЯКИЙ
+ * один сегмент, і шляхи з крапкою (`/favicon.ico`, `/ads.txt`, `/wp-login.php` — боти
+ * стукають у них постійно) навмисно не проходять через proxy. Тобто в `params.locale`
+ * рантайм приносить «favicon.ico», хоч тип і обіцяє `Locale`.
+ *
+ * Прямий лукап `localeToApiLang[locale]` на такому ключі мовчки дає `undefined`, і той
+ * `undefined` їхав далі в URL бекенда (`/cms/banners?lang=undefined`) і В КЛЮЧІ ISR-кешу
+ * (`banners:undefined`). Тобто кожен бот, що стукнув у `/favicon.ico`, змушував фронт
+ * сходити на API чотири рази й засмітити Data Cache. TypeScript цього не ловив: тип
+ * `params` просто бреше про рантайм.
+ */
+export function toApiLang(value: string): "uk" | "ru" | null {
+  return isLocale(value) ? localeToApiLang[value] : null;
+}
+
+/**
  * Префіксує шлях локаллю: ("uk", "/cart") → "/uk/cart".
  *
  * ⚠️ Якщо локаль у шляху ВЖЕ Є — вона ЗАМІНЮЄТЬСЯ, а не дублюється.

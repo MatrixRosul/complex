@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 
 import { api } from "@/lib/api";
-import { localeToApiLang, type Locale } from "@/i18n/config";
+import { toApiLang } from "@/i18n/config";
 
 /**
  * ⚠️ ЦЕЙ LAYOUT ІСНУЄ ЗАРАДИ HTTP-СТАТУСУ 404. Він нічого не малює.
@@ -27,7 +27,13 @@ export default async function ProductLayout({
 }: LayoutProps<"/[locale]/p/[id]/[slug]">) {
   const { locale, id } = await params;
 
-  const product = await api.getProduct(Number(id), localeToApiLang[locale as Locale]);
+  // ⚠️ Був каст `locale as Locale` — тобто обіцянка компілятору без жодної перевірки.
+  // На не-локалі (боти стукають у шляхи з крапкою, які проходять повз proxy) лукап давав
+  // undefined, і запит їхав на бекенд як `?lang=undefined`. Тепер це чесний 404.
+  const lang = toApiLang(locale);
+  if (!lang) notFound();
+
+  const product = await api.getProduct(Number(id), lang);
   if (!product) notFound();
 
   return children;

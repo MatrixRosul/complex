@@ -12,10 +12,10 @@ import { api } from "@/lib/api";
 import { resolveCatalogSlug } from "@/lib/catalog-path";
 import type { CategoryOut } from "@/lib/api/types";
 import { getT } from "@/i18n/dictionary";
-import { localePath, localeToApiLang, type Locale } from "@/i18n/config";
+import { localePath, toApiLang, type Locale } from "@/i18n/config";
 
 /** ISR: ADR-023 — TTL для fetch-кешу лістингу (сама сторінка динамічна через searchParams). */
-export const revalidate = 600;
+export const revalidate = 1800;
 
 export async function generateMetadata({
   params,
@@ -23,7 +23,10 @@ export async function generateMetadata({
   params: Promise<{ locale: Locale; slug: string[] }>;
 }): Promise<Metadata> {
   const { locale, slug } = await params;
-  const lang = localeToApiLang[locale];
+
+  // Не локаль у сегменті (боти стукають у шляхи з крапкою) → порожня мета, без запитів.
+  const lang = toApiLang(locale);
+  if (!lang) return {};
 
   const externalId = await resolveCatalogSlug(slug, lang);
   if (!externalId) return {};
@@ -46,7 +49,9 @@ export default async function CatalogPage({
   const [{ locale, slug }, sp] = await Promise.all([params, searchParams]);
 
   const t = getT(locale);
-  const lang = localeToApiLang[locale];
+
+  const lang = toApiLang(locale);
+  if (!lang) notFound();
 
   // Слаг → external_id по РЕАЛЬНОМУ дереву категорій (lib/catalog-path.ts), а не по мокам.
   // Слаги локалізовані (uk: velyka-pobutova-tekhnika / ru: krupnaia-bytovaia-tekhnyka),

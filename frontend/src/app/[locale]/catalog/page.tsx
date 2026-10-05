@@ -21,7 +21,7 @@ import { localePath, localeToApiLang, type Locale } from "@/i18n/config";
  * (`velyka-pobutova-tekhnika`), та ще й локалізований — усі чотири кнопки давали б 404.
  * `/catalog` мовонезалежний і не залежить від того, які категорії заведені.
  */
-export const revalidate = 600;
+export const revalidate = 1800;
 
 export async function generateMetadata({
   params,

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 
 import { BannerCarousel } from "@/components/cms/banner-carousel";
 import { MobilePromo, PromoRow, SideAd } from "@/components/cms/banner-slots";
@@ -10,12 +11,12 @@ import { RelatedProducts } from "@/components/product/related-products";
 import { api } from "@/lib/api";
 import { emblemMap } from "@/lib/category-icons";
 import { getT } from "@/i18n/dictionary";
-import { localePath, localeToApiLang, type Locale } from "@/i18n/config";
+import { localePath, toApiLang, type Locale } from "@/i18n/config";
 import type { CollectionKey } from "@/lib/api/types";
 import type { TranslationKey } from "@/i18n/dictionary";
 
 /** ISR: ADR-023 — time-based fallback поверх on-demand revalidateTag після синку. */
-export const revalidate = 600;
+export const revalidate = 1800;
 
 /**
  * Добірки ЗА ПРАПОРЦЕМ товару. Заголовок мусить точно відповідати полю, за яким добірка
@@ -43,8 +44,16 @@ export default async function HomePage({
   params: Promise<{ locale: Locale }>;
 }) {
   const { locale } = await params;
+
+  /**
+   * ⚠️ Перевірка тут, а не тільки в layout.tsx. Layout теж робить `notFound()` на не-локалі,
+   * але Next рендерить layout і page ПАРАЛЕЛЬНО: сторінка встигала сходити по чотири
+   * запити з `lang=undefined` на кожен стук бота в `/favicon.ico` чи `/wp-login.php`.
+   */
+  const lang = toApiLang(locale);
+  if (!lang) notFound();
+
   const t = getT(locale);
-  const lang = localeToApiLang[locale];
 
   const [banners, categories, collections, brands] = await Promise.all([
     api.getBanners(lang),

@@ -37,18 +37,18 @@ function backendOrigin(): string {
 
 const nextConfig: NextConfig = {
   images: {
-    remotePatterns: [
-      // Фото товарів у проді — Cloudflare R2 (S3-сумісний), django-storages.
-      { protocol: "https", hostname: "**.r2.dev" },
-      { protocol: "https", hostname: "**.cloudflarestorage.com" },
-      // Тимчасовий хостинг (Heroku + Vercel) віддає медіа з Cloudinary, а не з R2:
-      // R2 не активується без картки. Див. backend/config/settings/heroku.py.
-      { protocol: "https", hostname: "res.cloudinary.com" },
-      // Демо-фото товарів із seed_demo.
-      { protocol: "https", hostname: "picsum.photos" },
-    ],
-    // AVIF першим: у побутовій техніці фото — це основна вага сторінки.
-    formats: ["image/avif", "image/webp"],
+    /**
+     * ⚠️ ВЛАСНИЙ ЗАВАНТАЖУВАЧ замість вбудованого оптимізатора (див. lib/cloudinary-loader.ts).
+     * Розмір і формат рахує Cloudinary, фото йдуть у браузер ПОВЗ Vercel. Причина —
+     * лічильники Hobby: оптимізація кожного фото коштувала Fluid CPU + Blob-операцій
+     * + запиту CDN, і три з них підійшли до межі ще до першого покупця.
+     *
+     * `remotePatterns` і `formats` при `loader: "custom"` не застосовуються (Next не
+     * проксує байти взагалі), тому їх тут більше немає — щоб не вводити в оману того,
+     * хто додаватиме нове джерело фото: дозволяти хости більше ніде не треба.
+     */
+    loader: "custom",
+    loaderFile: "./src/lib/cloudinary-loader.ts",
   },
 
   /**
