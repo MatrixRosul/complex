@@ -41,10 +41,11 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "no tags" }, { status: 400 });
   }
 
-  // ⚠️ Другий аргумент обов'язковий з Next 16 — це профіль часу життя кешу, записи
-  // якого чистити. "max" = найширший: скидаємо всі записи з цим тегом незалежно від
-  // того, з яким TTL їх поклали. Саме те, що треба для «оновити зараз».
-  for (const tag of tags) revalidateTag(tag, "max");
+  // 🔴 `{ expire: 0 }`, а НЕ "max". "max" — це stale-while-revalidate: запис лише
+  // позначається застарілим, і НАСТУПНИЙ відвідувач ще раз отримує стару сторінку. Менеджер
+  // зберігав переклад, оновлював картку і бачив старий текст. `expire: 0` викидає запис
+  // одразу — саме так документація Next радить для вебхуків.
+  for (const tag of tags) revalidateTag(tag, { expire: 0 });
 
   return NextResponse.json({ revalidated: tags });
 }

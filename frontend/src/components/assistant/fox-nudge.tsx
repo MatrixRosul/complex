@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
  * рамка «це ШІ» (саме те, що просив Max — щоб люди бачили, що лисичка = асистент).
  *
  * Клік по тілу → відкриває чат (store.open виставляє hasOpenedChat, тож нудж більше не
- * з'явиться). Хрестик → dismiss із паузою на 7 днів. Анімація появи гаситься в
+ * з'явиться). Хрестик → dismiss назавжди. Коли й де показувати — див. use-nudge.ts. Анімація появи гаситься в
  * prefers-reduced-motion (як у fox.tsx), але сама бульбашка лишається — функція не залежить від руху.
  */
 export function FoxNudge() {
@@ -34,7 +34,8 @@ export function FoxNudge() {
         className={cn(
           // Над кнопкою-лисичкою (size-14 = 56px + відступ). Той самий z-40, що й кнопка:
           // нижче за Dialog/Sheet, щоб не пробиватись над відкритим кошиком/фільтрами.
-          "fixed right-4 bottom-20 z-40 max-w-[16rem] sm:right-6 sm:bottom-24",
+          // На мобільному їде вгору разом із кнопкою на --fab-offset (fab-offset.ts).
+          "fixed right-4 bottom-[calc(5rem+var(--fab-offset,0px))] z-40 max-w-[16rem] sm:right-6 sm:bottom-[calc(6rem+var(--fab-offset,0px))]",
           "cx-nudge-in",
         )}
       >

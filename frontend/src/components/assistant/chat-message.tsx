@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Phone } from "lucide-react";
 import { ProductChip } from "@/components/assistant/product-chip";
 import { useT } from "@/i18n/provider";
 import { localePath, type Locale } from "@/i18n/config";
 import { useAssistantStore, type AssistantMessage } from "@/store/assistant";
 import { cn } from "@/lib/utils";
+import { formatPhone } from "@/lib/format";
+import { PHONES } from "@/lib/site";
 
 /**
  * Бульбашка чату. Повідомлення асистента дописується токен за токеном (стор просто
@@ -44,6 +46,23 @@ export function ChatMessage({
       >
         {isEmptyPending ? t("assistant.typingIndicator") : message.text}
       </div>
+
+      {/* Помічник недоступний — даємо людині живий канал замість глухого кута.
+          Ті самі реальні номери, що й у «Купити в 1 клік» (lib/site.ts); tel: — один тап. */}
+      {message.isError && message.showContacts ? (
+        <div className="flex flex-col gap-1.5">
+          {PHONES.map((phone) => (
+            <a
+              key={phone}
+              href={`tel:${phone}`}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-primary tnum hover:underline"
+            >
+              <Phone aria-hidden className="size-3.5" />
+              {formatPhone(phone)}
+            </a>
+          ))}
+        </div>
+      ) : null}
 
       {message.products && message.products.length > 0 ? (
         <div className="flex w-full max-w-[95%] flex-col gap-2">

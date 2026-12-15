@@ -6,6 +6,7 @@ import Link from "next/link";
 import { toast } from "sonner";
 
 import { ApiErrorState } from "@/components/api-error";
+import { WarehousePicker } from "@/components/delivery/warehouse-picker";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -17,7 +18,13 @@ import { formatPrice, isValidEmail, isValidPhone, normalizePhone } from "@/lib/f
 import { useCartStore } from "@/store/cart";
 import { useCartPreview } from "@/hooks/use-cart-preview";
 import { useHydrated } from "@/hooks/use-hydrated";
-import type { DeliveryMethod, NPCityOut, NPWarehouseOut, PaymentMethod } from "@/lib/api/types";
+import type {
+  DeliveryMethod,
+  DeliveryQuoteOut,
+  NPCityOut,
+  NPWarehouseOut,
+  PaymentMethod,
+} from "@/lib/api/types";
 
 const DELIVERY_METHODS: DeliveryMethod[] = [
   "np_warehouse",
@@ -30,6 +37,27 @@ const DELIVERY_METHODS: DeliveryMethod[] = [
 const PAYMENT_METHODS: PaymentMethod[] = ["cod", "prepay", "online", "installment"];
 
 const NP_METHODS = new Set<DeliveryMethod>(["np_warehouse", "np_postomat", "np_courier"]);
+
+type FieldName = "lastName" | "firstName" | "phone" | "email" | "city" | "warehouse" | "address";
+
+/** Порядок полів на сторінці — по ньому шукаємо ПЕРШЕ невалідне для скролу й фокусу. */
+const FIELD_ORDER: FieldName[] = [
+  "lastName",
+  "firstName",
+  "phone",
+  "email",
+  "city",
+  "warehouse",
+  "address",
+];
+
+const fieldId = (name: FieldName) => `checkout-${name}`;
+
+/** Стан оцінки доставки в підсумку. `key` — для чого саме вона рахувалась. */
+type DeliveryQuoteState =
+  | { key: string; status: "loading" }
+  | { key: string; status: "done"; quote: DeliveryQuoteOut }
+  | { key: string; status: "error" };
 
 /**
  * Чекаут БЕЗ реєстрації (особистого кабінету в проєкті немає).
@@ -50,6 +78,11 @@ export function CheckoutForm() {
   const hydrated = useHydrated();
 
   const lines = useCartStore((s) => s.lines);
+  const productIdsKey = [...new Set(lines.map((l) => l.id))].sort((a, b) => a - b).join(",");
+  const productIds = useMemo(
+    () => (productIdsKey ? productIdsKey.split(",").map(Number) : []),
+    [productIdsKey],
+  );
   const clearCart = useCartStore((s) => s.clear);
   // ⚠️ `error` НЕ можна ігнорувати. Поки його не діставали, впалий preview давав форму
   // з порожнім списком, сумою «0 ₴» і АКТИВНОЮ кнопкою «Підтвердити»: submit() виходив
@@ -70,6 +103,8 @@ export function CheckoutForm() {
   const [cities, setCities] = useState<NPCityOut[]>([]);
   const [city, setCity] = useState<NPCityOut | null>(null);
   const [warehouses, setWarehouses] = useState<NPWarehouseOut[]>([]);
+  /** Відрізняє «точок немає» від «ще вантажимо» — інакше порожній стан блимає. */
+  const [warehousesLoaded, setWarehousesLoaded] = useState(false);
   const [warehouseRef, setWarehouseRef] = useState("");
   const [address, setAddress] = useState("");
 
@@ -103,31 +138,144 @@ export function CheckoutForm() {
       // зміною входу й відповіддю буде кадр зі старими даними.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setWarehouses([]);
+      setWarehousesLoaded(false);
       setWarehouseRef("");
       return;
     }
-    void api.getWarehouses(city.ref).then((list) => {
-      setWarehouses(list);
-      setWarehouseRef(list[0]?.ref ?? "");
-    });
-  }, [city]);
+    let cancelled = false;
+    setWarehousesLoaded(false);
+    setWarehouseRef("");
+    // ⚠️ Точку НЕ обираємо автоматично. Раніше підставлявся list[0] — «Відділення №1»,
+    // і людина, що не помітила селект, отримувала посилку на інший кінець міста.
+    void loadPoints(city.ref, deliveryMethod === "np_postomat", productIds)
+      .catch(() => [] as NPWarehouseOut[])
+      .then((list) => {
+        if (cancelled) return;
+        setWarehouses(list);
+        setWarehousesLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [city, deliveryMethod, productIds]);
 
-  const validate = (): boolean => {
-    const next: Record<string, string> = {};
+  /** Точки під обраний спосіб: поштомат — лише поштомати, відділення — усе, крім них. */
+  const points = useMemo(
+    () =>
+      warehouses.filter((w) =>
+        deliveryMethod === "np_postomat"
+          ? w.service_type === "WarehousePostomat"
+          : w.service_type !== "WarehousePostomat",
+      ),
+    [warehouses, deliveryMethod],
+  );
+  const needsPoint = needsNP && deliveryMethod !== "np_courier";
+  // Похідне, а не стан: перемкнули «відділення» → «поштомат» — стара точка просто
+  // перестає бути обраною, без окремого скидання.
+  const warehouse = needsPoint ? (points.find((w) => w.ref === warehouseRef) ?? null) : null;
 
-    if (!lastName.trim()) next.lastName = t("checkout.required");
-    if (!firstName.trim()) next.firstName = t("checkout.required");
-    if (!phone.trim()) next.phone = t("checkout.required");
-    else if (!isValidPhone(phone)) next.phone = t("checkout.invalidPhone");
+  // ── Оцінка доставки для підсумку (POST /delivery/quote) ──────────────────
+  // Рахуємо лише коли відомо КУДИ: місто + точка (або місто для кур'єра).
+  const linesKey = lines.map((l) => `${l.id}:${l.qty}`).join(",");
+  const quoteKey =
+    needsNP && city && (deliveryMethod === "np_courier" || warehouse)
+      ? `${city.ref}|${deliveryMethod}|${warehouse?.ref ?? ""}|${linesKey}`
+      : "";
+  const [quoteState, setQuoteState] = useState<DeliveryQuoteState | null>(null);
 
-    if (emailRequired && !email.trim()) next.email = t("checkout.required");
-    else if (email.trim() && !isValidEmail(email)) next.email = t("checkout.invalidEmail");
+  useEffect(() => {
+    if (!quoteKey || !city) return;
+    let cancelled = false;
+    // Дебаунс: ендпоінт тротлиться 30/хв на IP, а людина може клацати точки підряд.
+    const timer = setTimeout(() => {
+      setQuoteState({ key: quoteKey, status: "loading" });
+      api
+        .quoteDelivery({
+          settlement_ref: city.ref,
+          warehouse_ref: warehouse?.ref ?? "",
+          // Для точки бекенд сам бере ServiceType, прив'язаний до НЕЇ (поштомат ≠ відділення).
+          service_type: deliveryMethod === "np_courier" ? "WarehouseDoors" : "",
+          items: lines.map((l) => ({ product_id: l.id, qty: l.qty })),
+        })
+        .then((quote) => {
+          if (!cancelled) setQuoteState({ key: quoteKey, status: "done", quote });
+        })
+        .catch(() => {
+          if (!cancelled) setQuoteState({ key: quoteKey, status: "error" });
+        });
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // Усе, від чого залежить запит, уже зашито в `quoteKey`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quoteKey]);
+
+  // Відповідь для СТАРОГО ключа (інше місто/точка) — не показуємо.
+  const currentQuote = quoteKey && quoteState?.key === quoteKey ? quoteState : null;
+
+  const values = { lastName, firstName, phone, email, address };
+
+  /** Помилки по всіх полях. `override` — щойно введене значення, якого ще немає в стані. */
+  const collectErrors = (override: Partial<typeof values> = {}) => {
+    const v = { ...values, ...override };
+    const next: Partial<Record<FieldName, string>> = {};
+
+    if (!v.lastName.trim()) next.lastName = t("checkout.required");
+    if (!v.firstName.trim()) next.firstName = t("checkout.required");
+    if (!v.phone.trim()) next.phone = t("checkout.required");
+    else if (!isValidPhone(v.phone)) next.phone = t("checkout.invalidPhone");
+
+    if (emailRequired && !v.email.trim()) next.email = t("checkout.required");
+    else if (v.email.trim() && !isValidEmail(v.email)) next.email = t("checkout.invalidEmail");
 
     if (needsNP && !city) next.city = t("checkout.required");
-    if (needsAddress && !address.trim()) next.address = t("checkout.required");
+    else if (needsPoint && city && !warehouse) next.warehouse = t("checkout.required");
+    if (needsAddress && !v.address.trim()) next.address = t("checkout.required");
 
+    return next;
+  };
+
+  const setFieldError = (name: FieldName, message: string | undefined) =>
+    setErrors((prev) => {
+      if (prev[name] === message) return prev;
+      const next = { ...prev };
+      if (message) next[name] = message;
+      else delete next[name];
+      return next;
+    });
+
+  /**
+   * Перевірка формату на blur — лише для заповненого поля: «Обов'язкове поле» під
+   * інпутом, з якого людина просто перейшла Tab'ом далі, дратує більше, ніж допомагає.
+   * «0501234» чи «abc@» тепер червоніють одразу, а не після «Підтвердити».
+   */
+  const validateOnBlur = (name: "phone" | "email", value: string) => {
+    if (!value.trim()) return;
+    setFieldError(name, collectErrors({ [name]: value })[name]);
+  };
+
+  /** Поле вже з помилкою — перевіряємо на кожен ввід, щоб червоне зникло, щойно виправили. */
+  const revalidateOnChange = (name: keyof typeof values, value: string) => {
+    if (errors[name]) setFieldError(name, collectErrors({ [name]: value })[name]);
+  };
+
+  const validate = (): boolean => {
+    const next = collectErrors();
     setErrors(next);
-    return Object.keys(next).length === 0;
+
+    const first = FIELD_ORDER.find((name) => next[name]);
+    if (!first) return true;
+
+    // ⚠️ На телефоні кнопка «Підтвердити» — внизу, а помилки — на екран-два вище:
+    // людина тиснула, нічого не бачила й тиснула ще раз. Ведемо її до першої помилки.
+    const el = document.getElementById(fieldId(first));
+    if (el) {
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      el.focus({ preventScroll: true });
+    }
+    return false;
   };
 
   const submit = async () => {
@@ -145,8 +293,6 @@ export function CheckoutForm() {
 
     setSubmitting(true);
     try {
-      const warehouse = warehouses.find((w) => w.ref === warehouseRef);
-
       const order = await api.createOrder(
         {
           items: lines,
@@ -201,6 +347,19 @@ export function CheckoutForm() {
     }
   };
 
+  const anyInstallment = (data?.items ?? []).some((item) => item.installment_available);
+
+  const deliveryText = !currentQuote
+    ? t("cart.deliveryByCarrier")
+    : currentQuote.status === "loading"
+      ? t("delivery.loading")
+      : currentQuote.status === "done" && currentQuote.quote.ok && currentQuote.quote.cost
+        ? t("checkout.deliveryEstimate", {
+            price: `${formatPrice(currentQuote.quote.cost, locale)} ₴`,
+          })
+        : // 🔴 ok:false (НП лежить, нема габаритів) — НЕ блокує замовлення.
+          t("delivery.unavailable");
+
   if (!hydrated) return <Skeleton className="h-96 w-full" />;
 
   // Ціни не завантажились — форму не показуємо взагалі. Чекаут з невідомою сумою
@@ -226,6 +385,9 @@ export function CheckoutForm() {
   return (
     <form
       className="grid gap-8 lg:grid-cols-[1fr_360px]"
+      // noValidate: інакше браузер на type="email" сам блокує сабміт своєю бульбашкою
+      // і наш validate() зі скролом до першої помилки не запускається.
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
@@ -238,25 +400,39 @@ export function CheckoutForm() {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <Field
+              id={fieldId("lastName")}
               label={t("checkout.lastName")}
               value={lastName}
-              onChange={setLastName}
+              onChange={(v) => {
+                setLastName(v);
+                revalidateOnChange("lastName", v);
+              }}
               error={errors.lastName}
               autoComplete="family-name"
               required
             />
             <Field
+              id={fieldId("firstName")}
               label={t("checkout.firstName")}
               value={firstName}
-              onChange={setFirstName}
+              onChange={(v) => {
+                setFirstName(v);
+                revalidateOnChange("firstName", v);
+              }}
               error={errors.firstName}
               autoComplete="given-name"
               required
             />
             <Field
+              id={fieldId("phone")}
               label={t("checkout.phone")}
               value={phone}
-              onChange={setPhone}
+              onChange={(raw) => {
+                const v = formatPhoneInput(raw);
+                setPhone(v);
+                revalidateOnChange("phone", v);
+              }}
+              onBlur={(v) => validateOnBlur("phone", v)}
               error={errors.phone}
               type="tel"
               autoComplete="tel"
@@ -264,9 +440,14 @@ export function CheckoutForm() {
               required
             />
             <Field
+              id={fieldId("email")}
               label={t("checkout.email")}
               value={email}
-              onChange={setEmail}
+              onChange={(v) => {
+                setEmail(v);
+                revalidateOnChange("email", v);
+              }}
+              onBlur={(v) => validateOnBlur("email", v)}
               error={errors.email}
               type="email"
               autoComplete="email"
@@ -283,7 +464,8 @@ export function CheckoutForm() {
               value={comment}
               onChange={(e) => setComment(e.target.value)}
               rows={3}
-              className="rounded-md border border-input bg-card p-3 text-sm focus-visible:border-ring focus-visible:outline-none"
+              // text-base до md: шрифт <16px у полі змушує iOS Safari зумити сторінку при фокусі.
+              className="rounded-md border border-input bg-card p-3 text-base focus-visible:border-ring focus-visible:outline-none md:text-sm"
             />
           </label>
         </section>
@@ -319,10 +501,14 @@ export function CheckoutForm() {
           {needsNP && (
             <div className="flex flex-col gap-4">
               <div className="relative flex flex-col gap-1.5">
-                <span className="text-sm font-medium text-foreground">
+                <label
+                  htmlFor={fieldId("city")}
+                  className="text-sm font-medium text-foreground"
+                >
                   {t("checkout.city")} *
-                </span>
+                </label>
                 <input
+                  id={fieldId("city")}
                   type="text"
                   autoComplete="off"
                   value={city ? city.name : cityQuery}
@@ -331,8 +517,9 @@ export function CheckoutForm() {
                     setCityQuery(e.target.value);
                   }}
                   placeholder={t("checkout.cityPlaceholder")}
+                  aria-invalid={Boolean(errors.city)}
                   className={cn(
-                    "h-10 rounded-md border bg-card px-3 text-sm focus-visible:border-ring focus-visible:outline-none",
+                    "h-10 rounded-md border bg-card px-3 text-base focus-visible:border-ring focus-visible:outline-none md:text-sm",
                     errors.city ? "border-destructive" : "border-input",
                   )}
                 />
@@ -350,6 +537,7 @@ export function CheckoutForm() {
                             setCity(c);
                             setCityQuery(c.name);
                             setCities([]);
+                            setFieldError("city", undefined);
                           }}
                           className="flex w-full flex-col px-3 py-2 text-left hover:bg-accent"
                         >
@@ -362,44 +550,59 @@ export function CheckoutForm() {
                 )}
               </div>
 
-              {deliveryMethod !== "np_courier" && warehouses.length > 0 && (
-                <label className="flex min-w-0 flex-col gap-1.5">
-                  <span className="text-sm font-medium text-foreground">
-                    {t("checkout.warehouse")}
-                  </span>
-                  {/* ⚠️ `w-full min-w-0 truncate` — той самий розрив екрана, що й у
-                      калькуляторі доставки (див. components/delivery/delivery-calculator.tsx):
-                      нативний <select> бере ширину від найдовшого <option>, а назви відділень
-                      НП сягають 99 символів — на телефоні це розсовувало форму до ~845 px
-                      і браузер від'їжджав зумом. Правити треба В ОБОХ місцях: віджет один
-                      за змістом, але код різний. */}
-                  <select
-                    value={warehouseRef}
-                    onChange={(e) => setWarehouseRef(e.target.value)}
-                    className="h-10 w-full min-w-0 truncate rounded-md border border-input bg-card px-2 text-sm focus-visible:border-ring focus-visible:outline-none"
+              {needsPoint && city && warehousesLoaded && (
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <label
+                    htmlFor={fieldId("warehouse")}
+                    className="text-sm font-medium text-foreground"
                   >
-                    {warehouses
-                      .filter((w) =>
-                        deliveryMethod === "np_postomat"
-                          ? w.service_type === "WarehousePostomat"
-                          : w.service_type !== "WarehousePostomat",
-                      )
-                      .map((w) => (
-                        <option key={w.ref} value={w.ref}>
-                          {w.description || w.short_address}
-                        </option>
-                      ))}
-                  </select>
-                </label>
+                    {t(
+                      deliveryMethod === "np_postomat"
+                        ? "checkout.deliveryMethod.np_postomat"
+                        : "checkout.warehouse",
+                    )}{" "}
+                    *
+                  </label>
+                  {points.length > 0 ? (
+                    <WarehousePicker
+                      // key: зміна способу (відділення ↔ поштомат) скидає і текст пошуку.
+                      key={deliveryMethod}
+                      id={fieldId("warehouse")}
+                      warehouses={points}
+                      value={warehouse?.ref ?? ""}
+                      onChange={(ref) => {
+                        setWarehouseRef(ref);
+                        if (ref) setFieldError("warehouse", undefined);
+                      }}
+                      invalid={Boolean(errors.warehouse)}
+                    />
+                  ) : (
+                    // id + tabIndex: сюди веде скрол «до першої помилки», коли точок немає.
+                    <p
+                      id={fieldId("warehouse")}
+                      tabIndex={-1}
+                      className="text-sm text-muted-foreground outline-none"
+                    >
+                      {t("checkout.noPoints")}
+                    </p>
+                  )}
+                  {errors.warehouse && points.length > 0 && (
+                    <span className="text-xs text-destructive">{errors.warehouse}</span>
+                  )}
+                </div>
               )}
             </div>
           )}
 
           {needsAddress && (
             <Field
+              id={fieldId("address")}
               label={t("checkout.address")}
               value={address}
-              onChange={setAddress}
+              onChange={(v) => {
+                setAddress(v);
+                revalidateOnChange("address", v);
+              }}
               error={errors.address}
               autoComplete="street-address"
               required
@@ -413,8 +616,11 @@ export function CheckoutForm() {
 
           <div className="flex flex-col gap-2">
             {PAYMENT_METHODS.map((method) => {
-              // Оплата частинами доступна тільки якщо ВСІ позиції її дозволяють.
-              // Рахує сервер (data.installment_allowed), не фронт.
+              // Оплата частинами вмикається в адмінці ПОТОВАРНО. Жоден товар кошика її
+              // не має — пункту просто немає (сірий пункт без пояснень лише збивав з пантелику).
+              // Має частина — показуємо вимкненим З ПОЯСНЕННЯМ: сервер приймає частинами
+              // лише коли дозволяють УСІ позиції (data.installment_allowed рахує він, не фронт).
+              if (method === "installment" && !anyInstallment) return null;
               const disabled = method === "installment" && !data?.installment_allowed;
 
               return (
@@ -437,7 +643,14 @@ export function CheckoutForm() {
                     onChange={() => setPaymentMethod(method)}
                     className="accent-primary"
                   />
-                  {t(`checkout.paymentMethod.${method}` as "checkout.paymentMethod.cod")}
+                  <span className="flex flex-col gap-0.5">
+                    {t(`checkout.paymentMethod.${method}` as "checkout.paymentMethod.cod")}
+                    {disabled && (
+                      <span className="text-xs text-muted-foreground">
+                        {t("checkout.installmentNotAll")}
+                      </span>
+                    )}
+                  </span>
                 </label>
               );
             })}
@@ -463,9 +676,25 @@ export function CheckoutForm() {
           ))}
         </ul>
 
-        <div className="mt-4 flex items-baseline justify-between border-t border-border pt-4">
-          <span className="text-sm text-muted-foreground">{t("cart.total")}</span>
-          <span className="price text-price-xl text-price-regular">
+        {/* Доставка — ОЦІНКА за тарифами НП (POST /delivery/quote), не частина суми:
+            платиться перевізнику окремо, тому й «до сплати» підписане «без доставки». */}
+        {needsNP && (
+          <div className="mt-4 flex items-baseline justify-between gap-3 border-t border-border pt-4 text-sm">
+            <span className="text-muted-foreground">{t("cart.delivery")}</span>
+            <span className="text-right text-foreground tnum">{deliveryText}</span>
+          </div>
+        )}
+
+        <div
+          className={cn(
+            "flex items-baseline justify-between gap-3",
+            needsNP ? "mt-3" : "mt-4 border-t border-border pt-4",
+          )}
+        >
+          <span className="text-sm text-muted-foreground">
+            {needsNP ? t("checkout.totalWithoutDelivery") : t("cart.total")}
+          </span>
+          <span className="price text-price-xl whitespace-nowrap text-price-regular">
             {isLoading ? "…" : `${formatPrice(data?.subtotal ?? "0", locale)} ₴`}
           </span>
         </div>
@@ -481,9 +710,11 @@ export function CheckoutForm() {
 }
 
 function Field({
+  id,
   label,
   value,
   onChange,
+  onBlur,
   error,
   hint,
   type = "text",
@@ -491,9 +722,11 @@ function Field({
   placeholder,
   autoComplete,
 }: {
+  id: string;
   label: string;
   value: string;
   onChange: (value: string) => void;
+  onBlur?: (value: string) => void;
   error?: string;
   hint?: string;
   type?: string;
@@ -501,6 +734,7 @@ function Field({
   placeholder?: string;
   autoComplete?: string;
 }) {
+  const messageId = `${id}-message`;
   return (
     <label className="flex flex-col gap-1.5">
       <span className="text-sm font-medium text-foreground">
@@ -508,22 +742,99 @@ function Field({
         {required && " *"}
       </span>
       <input
+        id={id}
         type={type}
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        onBlur={onBlur ? (e) => onBlur(e.target.value) : undefined}
         placeholder={placeholder}
         autoComplete={autoComplete}
         aria-invalid={Boolean(error)}
+        aria-describedby={error || hint ? messageId : undefined}
+        // text-base до md: шрифт <16px у полі змушує iOS Safari зумити сторінку при фокусі
+        // (аудит 05.10.2026: усі поля чекауту були 14px).
         className={cn(
-          "h-10 rounded-md border bg-card px-3 text-sm focus-visible:border-ring focus-visible:outline-none",
+          "h-10 rounded-md border bg-card px-3 text-base focus-visible:border-ring focus-visible:outline-none md:text-sm",
           error ? "border-destructive" : "border-input",
         )}
       />
       {error ? (
-        <span className="text-xs text-destructive">{error}</span>
+        <span id={messageId} className="text-xs text-destructive">
+          {error}
+        </span>
       ) : hint ? (
-        <span className="text-xs text-muted-foreground">{hint}</span>
+        <span id={messageId} className="text-xs text-muted-foreground">
+          {hint}
+        </span>
       ) : null}
     </label>
   );
+}
+
+/**
+ * Легка маска телефону: будь-який український запис → «+380 XX XXX XX XX» прямо під час
+ * введення. Приймає 0XXXXXXXXX, 80XXXXXXXXX, 380…, +380…, вставку «+38 (050) 123-45-67».
+ *
+ * На бекенд іде НЕ це, а `normalizePhone()` → «+380XXXXXXXXX» (той самий формат, до якого
+ * зводить backend/orders/services/checkout.py::normalize_phone). Пробіли — лише для очей.
+ *
+ * ⚠️ Каретка при правці в СЕРЕДИНІ номера стрибає в кінець — свідомий компроміс
+ *    «легкої» маски без бібліотеки; набір і стирання з кінця працюють природно.
+ */
+function formatPhoneInput(raw: string): string {
+  let d = raw.replace(/\D/g, "");
+  if (!d) return raw.trim().startsWith("+") ? "+" : "";
+
+  if (d.startsWith("380")) {
+    // уже повний міжнародний формат
+  } else if (d.startsWith("80")) {
+    d = `3${d}`;
+  } else if (d.startsWith("0")) {
+    d = `38${d}`;
+  } else if ("38".startsWith(d)) {
+    // «3», «38» — людина набирає +380 з початку, не заважаємо
+  } else if (d.startsWith("8")) {
+    d = `3${d}`;
+  } else {
+    // 9 цифр без нуля: «501234567»
+    d = `380${d}`;
+  }
+
+  d = d.slice(0, 12);
+  const groups = [d.slice(0, 3), d.slice(3, 5), d.slice(5, 8), d.slice(8, 10), d.slice(10, 12)];
+  return `+${groups.filter(Boolean).join(" ")}`;
+}
+
+/** Скільки товарів кошика перевіряємо на «влізе / не влізе» — далі запитів забагато. */
+const MAX_FIT_CHECKS = 5;
+
+/**
+ * Точки видачі для чекауту.
+ *
+ * 🔴 Питаємо ПО ТИПУ, а не все підряд: бекенд віддає ≤500 точок, а в Києві їх 7679 —
+ *    без розбивки поштомати й пункти видачі витісняли частину відділень.
+ * 🔴 `product_id` — кожен товар кошика окремо, далі ПЕРЕТИН: точка годиться, лише якщо
+ *    в неї влазить КОЖНА посилка. Так холодильнику не пропонуються «до 30 кг» і поштомати.
+ */
+async function loadPoints(
+  settlementRef: string,
+  postomat: boolean,
+  productIds: number[],
+): Promise<NPWarehouseOut[]> {
+  const categories = postomat ? ["Postomat"] : ["Branch", "DropOff"];
+  const checks = productIds.slice(0, MAX_FIT_CHECKS);
+  const perCategory = await Promise.all(
+    categories.map(async (category) => {
+      if (checks.length === 0) return api.getWarehouses(settlementRef, { category, limit: 500 });
+      const lists = await Promise.all(
+        checks.map((productId) =>
+          api.getWarehouses(settlementRef, { category, productId, limit: 500 }),
+        ),
+      );
+      const [first, ...rest] = lists;
+      const allowed = rest.map((l) => new Set(l.map((w) => w.ref)));
+      return first.filter((w) => allowed.every((set) => set.has(w.ref)));
+    }),
+  );
+  return perCategory.flat();
 }

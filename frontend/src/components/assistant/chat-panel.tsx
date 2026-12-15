@@ -7,8 +7,12 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Mascot } from "@/components/assistant/mascot";
 import { ChatMessage } from "@/components/assistant/chat-message";
-import { streamChat, type AssistantEvent } from "@/lib/api/assistant";
-import { ApiError } from "@/lib/api/types";
+import {
+  chatFailureKind,
+  streamChat,
+  type AssistantEvent,
+  type ChatFailureKind,
+} from "@/lib/api/assistant";
 import { useAssistantStore } from "@/store/assistant";
 import { useVisualViewport } from "@/hooks/use-visual-viewport";
 import { useLocale, useT } from "@/i18n/provider";
@@ -23,6 +27,18 @@ import { cn } from "@/lib/utils";
  * з реальним лімітом на кілька символів, не зламає нічого критичного.
  */
 const MAX_INPUT_LENGTH = 1000;
+
+/**
+ * Що сказати, коли чат не відповів. ⚠️ «Перевірте інтернет» — ЛИШЕ коли браузер сам
+ * знає, що офлайн; 500 від бекенда — наша поломка, і людині пропонуємо подзвонити
+ * (телефони малює ChatMessage під помилкою, `showContacts`).
+ */
+const FAILURE_MESSAGE: Record<ChatFailureKind, { key: TranslationKey; showContacts: boolean }> = {
+  network: { key: "assistant.error.network", showContacts: false },
+  rate_limit: { key: "assistant.error.rateLimit", showContacts: false },
+  server: { key: "assistant.error.unavailable", showContacts: true },
+  client: { key: "assistant.error.generic", showContacts: true },
+};
 
 const EXAMPLE_PROMPT_KEYS: TranslationKey[] = [
   "assistant.examples.fridges",
@@ -110,7 +126,11 @@ export function ChatPanel({ onClose }: { onClose: () => void }) {
         setAssistantLink(assistantId, { url: event.url, label: event.label });
         break;
       case "error":
-        setAssistantError(assistantId, event.message || t("assistant.error.generic"));
+        // Подія `error` — бекенд живий і сам пояснює, що сталось (бюджет, задовге питання,
+        // refusal); його текст уже містить контакт менеджера там, де це доречно. Без
+        // тексту — значить, щось зламалось у нас: показуємо телефони.
+        if (event.message) setAssistantError(assistantId, event.message);
+        else setAssistantError(assistantId, t("assistant.error.unavailable"), true);
         break;
       case "done":
         break;
@@ -135,13 +155,18 @@ export function ChatPanel({ onClose }: { onClose: () => void }) {
       })) {
         applyEvent(event, assistantId);
       }
+      // Стрім закрився без жодного токена, товару чи помилки — бекенд мовчки впав
+      // (інакше людина дивилась би на вічне «Друкує…»).
+      const reply = useAssistantStore.getState().messages.find((m) => m.id === assistantId);
+      if (reply && !reply.isError && !reply.text && !reply.products?.length && !reply.link) {
+        setAssistantError(assistantId, t("assistant.error.unavailable"), true);
+      }
     } catch (cause) {
-      // Мережа впала / бекенд відповів не 2xx ще до початку стріму — ApiError.
+      // Мережа / не 2xx / не SSE / обірваний стрім — вид помилки визначає streamChat.
       // Помилки ВСЕРЕДИНІ стріму (бюджет, refusal) приходять подією `error`,
       // сюди не потрапляють (applyEvent обробляє їх окремо, без throw).
-      const message =
-        cause instanceof ApiError ? t("assistant.error.network") : t("assistant.error.generic");
-      setAssistantError(assistantId, message);
+      const failure = FAILURE_MESSAGE[chatFailureKind(cause)];
+      setAssistantError(assistantId, t(failure.key), failure.showContacts);
     } finally {
       setStreaming(false);
       setStreamPhase("idle");

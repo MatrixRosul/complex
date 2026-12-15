@@ -22,9 +22,27 @@ import {
   ConditionBadge,
   DiscountBadge,
   InstallmentBadge,
-  PickupBadge,
   SwatchDots,
 } from "./product-badges";
+
+/**
+ * Назва → [тип товару, бренд+модель], якщо бренд стоїть усередині назви.
+ *
+ * ⚠️ НАВІЩО. Назви з прайсу мають вигляд «Варильна поверхня індукційна Whirlpool WF S9365 BF/IXL»:
+ * спільний префікс з'їдав обидва рядки обрізки, і в усіх 24 картках категорії читалось те саме
+ * «Варильна поверхня індукційна…» — бренду й моделі, тобто єдиного, що їх розрізняє, не було видно.
+ * Тому префікс іде окремим дрібним рядком, а бренд+модель — основним, і обрізається вже він.
+ *
+ * Бренд на самому початку назви або відсутній у ній → null, картка покаже назву цілою.
+ */
+function splitTitle(name: string, brand: string | undefined): [string, string] | null {
+  if (!brand) return null;
+  const at = name.toLocaleLowerCase().indexOf(brand.toLocaleLowerCase());
+  if (at <= 0) return null;
+  const prefix = name.slice(0, at).trim();
+  const model = name.slice(at).trim();
+  return prefix && model ? [prefix, model] : null;
+}
 
 /**
  * Картка товару (DESIGN_SYSTEM §4.1).
@@ -69,6 +87,7 @@ export function ProductCard({
   const discount = discountPercent(product.price, product.old_price);
   const isOut = product.availability === "out_of_stock";
   const href = localePath(locale, `/p/${product.id}/${product.slug}`);
+  const title = splitTitle(product.name, product.brand?.name);
 
   const stop = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -126,9 +145,18 @@ export function ProductCard({
           className="mt-2"
         />
 
-        {/* ── Назва: фіксовані 2 рядки, щоб сітка не «дихала» ───────── */}
-        <h3 className="mt-1 line-clamp-2 min-h-10 text-sm font-medium text-foreground">
-          {product.name}
+        {/* ── Назва: тип дрібно + бренд/модель основним рядком (див. splitTitle) ──
+            Висота зарезервована під 3 рядки (min-h-15 = 3 × 1.25rem) в обох варіантах,
+            тож ціни в рядку сітки стоять на одній лінії незалежно від довжини назви. */}
+        <h3 className="mt-1 min-h-15 text-sm text-foreground">
+          {title ? (
+            <>
+              <span className="block truncate text-xs text-muted-foreground">{title[0]}</span>
+              <span className="mt-0.5 line-clamp-2 font-semibold">{title[1]}</span>
+            </>
+          ) : (
+            <span className="line-clamp-3 font-medium">{product.name}</span>
+          )}
         </h3>
       </Link>
 
@@ -146,15 +174,14 @@ export function ProductCard({
           «умови покупки», обидва трапляються рідко, і кожен окремий блок коштував би
           вертикального простору в КОЖНІЙ картці. `flex-wrap` — щоб у вузькій колонці
           вони спали один під одного, а не виштовхнули один одного за рамку. */}
-      {(product.pickup_available ||
-        (product.installment_available && product.installment_max_payments)) && (
+      {/* ⚠️ Бейдж «Доступний для самовивозу» з картки ПРИБРАНО (аудит 05.10.2026): він
+          однаковий майже в усіх товарів, тож нічого не розрізняв, був важчим за статус
+          наявності й на 768 px переносився на два рядки. Картка товару (PDP) його показує. */}
+      {product.installment_available && product.installment_max_payments ? (
         <div className="mt-2 flex flex-wrap gap-1.5">
-          {product.installment_available && product.installment_max_payments ? (
-            <InstallmentBadge payments={product.installment_max_payments} />
-          ) : null}
-          {product.pickup_available && <PickupBadge />}
+          <InstallmentBadge payments={product.installment_max_payments} />
         </div>
-      )}
+      ) : null}
 
       {/* ── Ціна + кнопка одним рядком (почерк jabko.ua) ──────────────────
           Ціна і дія стоять поруч, а не одне під одним: погляд не мусить стрибати
@@ -185,7 +212,8 @@ export function ProductCard({
         <Button
           variant={isOut ? "secondary" : "default"}
           size="lg"
-          className="order-2 w-full @[13rem]:order-1 @[13rem]:w-auto"
+          // h-10 (40 px) замість 36 — кнопка головної дії; на тач-екранах 44 px (WCAG 2.5.5).
+          className="order-2 h-10 w-full pointer-coarse:h-11 @[13rem]:order-1 @[13rem]:w-auto"
           /**
            * ⚠️ Клік відкриває панель кошика, а не показує тост.
            *
@@ -225,14 +253,19 @@ export function ProductCard({
       </div>
 
       {/* ── ♡ / ⚖, правий верхній кут ──────────────────────────────────
-          На тач-екранах видимі завжди (hover там не існує), на ПК — з'являються на hover. */}
-      <div className="absolute right-3 top-3 flex flex-col gap-1 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+          Ховаються лише там, де hover СПРАВДІ існує (`@media (hover: hover)`), а не за
+          шириною екрана: раніше стояло `md:opacity-0`, і на iPad (768/1024) іконки були
+          невидимі назавжди — навести на них пальцем неможливо.
+
+          На тач-екранах (`pointer-coarse`) кнопка 36 px + невидимий `after` по 4 px з кожного
+          боку = зона дотику 44 px; `gap-2` (8 px) — щоб зони двох кнопок не перекривались. */}
+      <div className="absolute right-3 top-3 flex flex-col gap-1 opacity-100 transition-opacity pointer-coarse:gap-2 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
         <Button
           variant="ghost"
           size="icon-sm"
           aria-label={isWished ? t("product.removeFromWishlist") : t("product.addToWishlist")}
           aria-pressed={hydrated ? isWished : undefined}
-          className="bg-card/80 backdrop-blur-sm"
+          className="relative bg-card/80 backdrop-blur-sm pointer-coarse:size-9 pointer-coarse:after:absolute pointer-coarse:after:-inset-1"
           onClick={(e) => {
             stop(e);
             toggleWish(product.id);
@@ -254,7 +287,7 @@ export function ProductCard({
           size="icon-sm"
           aria-label={isComparing ? t("product.removeFromCompare") : t("product.addToCompare")}
           aria-pressed={hydrated ? isComparing : undefined}
-          className="bg-card/80 backdrop-blur-sm"
+          className="relative bg-card/80 backdrop-blur-sm pointer-coarse:size-9 pointer-coarse:after:absolute pointer-coarse:after:-inset-1"
           onClick={(e) => {
             stop(e);
             if (!isComparing && compareIds.length >= COMPARE_LIMIT) {
@@ -283,10 +316,9 @@ export function ProductCardSkeleton() {
     <div className="flex flex-col rounded-lg border border-border bg-card p-3">
       <div className="aspect-square w-full animate-pulse rounded-md bg-muted" />
       <div className="mt-3 h-4 w-24 animate-pulse rounded bg-muted" />
-      <div className="mt-2 h-10 w-full animate-pulse rounded bg-muted" />
+      <div className="mt-2 h-15 w-full animate-pulse rounded bg-muted" />
       <div className="mt-2 h-5 w-16 animate-pulse rounded bg-muted" />
       <div className="mt-1 h-6 w-24 animate-pulse rounded bg-muted" />
-      <div className="mt-2 h-7 w-28 animate-pulse rounded bg-muted" />
       <div className="mt-2 h-10 w-full animate-pulse rounded bg-muted" />
     </div>
   );

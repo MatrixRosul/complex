@@ -1,16 +1,15 @@
 "use client";
 
-import { useState } from "react";
-import Link from "next/link";
-import { Heart, Scale, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Check, Heart, Phone, Scale, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { useFabOffset } from "@/components/assistant/fab-offset";
 import { Button } from "@/components/ui/button";
 import { OneClickDialog } from "./one-click-dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useLocale, useT } from "@/i18n/provider";
-import { localePath } from "@/i18n/config";
 import { discountAmount, formatPrice } from "@/lib/format";
 import { useCartStore } from "@/store/cart";
 import { useCompareStore, COMPARE_LIMIT } from "@/store/compare";
@@ -22,10 +21,38 @@ import { Price } from "./price";
 import { DiscountBadge } from "./product-badges";
 
 /**
- * Права колонка картки товару: код, статус, ціна, бейджі, кнопки дії.
+ * Брейкпоінт, нижче якого живе липка панель «ціна + Купити». Той самий, що `lg:` у
+ * Tailwind: на lg ціна й кнопка стоять у правій колонці й так видні поруч із фото.
+ */
+const STICKY_BAR_QUERY = "(max-width: 1023.98px)";
+
+function useMediaQuery(query: string): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      const mq = window.matchMedia(query);
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    },
+    () => window.matchMedia(query).matches,
+    () => false,
+  );
+}
+
+/**
+ * Права колонка картки товару: ціна, бейджі, кнопки дії, факти про покупку.
  *
- * Кнопки з референсу (INPUTS §4): «Купити» (акцент), «Купити в 1 клік» (контраст).
- * «Купити в кредит» поки не робимо — у ТЗ його немає, це відкрите питання (INPUTS §5 Q7).
+ * ⚠️ ІЄРАРХІЯ КНОПОК (аудит 05.10.2026). Було: «Купити» h-9/14 px поруч із ціною 36 px/700,
+ * а «Купити в 1 клік» — заливка майже-чорним #111113, тобто ДРУГОРЯДНА дія виглядала
+ * важчою за головну. Тепер «Купити» — 48 px, 16/600, на всю ширину плитки; дзвінок —
+ * outline під нею. Це свідомо скасовує давнє «дві менші кнопки в один ряд» (Сайт §3):
+ * у пів ширини головна дія не читалась головною.
+ *
+ * ⚠️ «У КОШИКУ» НЕ МОЖЕ ВИГЛЯДАТИ ЯК «КУПИТИ». Та сама синя заливка з іншим підписом
+ * читалась як «натисни, щоб купити ще раз». Тому outline + галочка + «Перейти в кошик» —
+ * і дія справді відкриває кошик, а не додає другу штуку.
+ *
+ * «Купити в кредит» не робимо: оплата частинами — це прапорець товару (installment_*),
+ * і показується лише там, де він увімкнений.
  */
 export function BuyPanel({ product }: { product: ProductDetail }) {
   const t = useT();
@@ -35,7 +62,9 @@ export function BuyPanel({ product }: { product: ProductDetail }) {
   const addAndOpenCart = useCartStore((s) => s.addAndOpen);
   const openCart = useCartStore((s) => s.setOpen);
   const removeFromCart = useCartStore((s) => s.remove);
-  const inCart = useCartStore((s) => s.lines.some((l) => l.id === product.id));
+  const inCartRaw = useCartStore((s) => s.lines.some((l) => l.id === product.id));
+  // До гідратації кошика (localStorage) показуємо «Купити» — як і сервер.
+  const inCart = hydrated && inCartRaw;
 
   const toggleWish = useWishlistStore((s) => s.toggle);
   const isWished = useWishlistStore((s) => s.ids.includes(product.id));
@@ -54,10 +83,131 @@ export function BuyPanel({ product }: { product: ProductDetail }) {
       ? Number(product.price) / product.installment_max_payments
       : null;
 
+  const onPrimary = () => {
+    if (isOut) {
+      toast(t("product.notifyWhenAvailable"), { description: product.name });
+      return;
+    }
+    if (inCart) {
+      openCart(true);
+      return;
+    }
+    addAndOpenCart(product.id);
+  };
+
+  const primaryLabel = isOut
+    ? t("product.notifyWhenAvailable")
+    : inCart
+      ? t("product.goToCart")
+      : t("product.buy");
+
+  /** Одна й та сама головна кнопка — у плитці і в липкій панелі. */
+  const primaryButton = (className?: string) => (
+    <Button
+      size="2xl"
+      variant={isOut ? "secondary" : inCart ? "outline" : "default"}
+      className={cn("h-12 w-full text-base font-semibold", className)}
+      onClick={onPrimary}
+    >
+      {inCart && !isOut && <Check aria-hidden className="size-5 text-primary" />}
+      {primaryLabel}
+    </Button>
+  );
+
+  /**
+   * Способи оплати — РІВНО ті, що пропонує чекаут (components/checkout/checkout-form.tsx,
+   * PAYMENT_METHODS), підписи звідти ж. Два винятки, обидва в бік чесності:
+   *   installment — лише коли прапорець товару увімкнений (у чекауті вона так само
+   *                 вимкнена, якщо хоч одна позиція її не дозволяє);
+   *   online      — не обіцяємо: за словами замовника онлайн-оплата ще в планах.
+   *                 Коли запрацює — дописати сюди "online".
+   */
+  const paymentMethods = [
+    t("checkout.paymentMethod.cod"),
+    t("checkout.paymentMethod.prepay"),
+    ...(product.installment_available ? [t("checkout.paymentMethod.installment")] : []),
+  ];
+
+  /**
+   * Факти біля кнопки — лише те, що є в даних:
+   *   доставка НП — реальна (чекаут + калькулятор нижче);
+   *   самовивіз   — тільки з прапорцем pickup_available; місто — з чекауту («Самовивіз (Ужгород)»);
+   *   гарантія    — тільки коли warranty_months заповнене. Нуль/порожньо → рядка немає.
+   */
+  const facts = [
+    { label: t("product.factsDelivery"), value: t("product.factsDeliveryNP") },
+    ...(product.pickup_available
+      ? [{ label: t("product.factsPickup"), value: t("product.factsPickupCity") }]
+      : []),
+    { label: t("product.factsPayment"), value: paymentMethods.join(" · ") },
+    ...(product.warranty_months
+      ? [
+          {
+            label: t("product.warranty"),
+            value: t("product.warrantyMonths", { n: product.warranty_months }),
+          },
+        ]
+      : []),
+  ];
+
+  // ── Липка панель на мобільному ──────────────────────────────────────────
+  const buyRowRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const [buyRowHidden, setBuyRowHidden] = useState(false);
+  const isNarrow = useMediaQuery(STICKY_BAR_QUERY);
+  // Немає в наявності — панель не потрібна: «Повідомити про наявність» не варта
+  // постійного місця внизу екрана.
+  const stickyVisible = !isOut && isNarrow && buyRowHidden;
+
+  useEffect(() => {
+    const el = buyRowRef.current;
+    if (!el) return;
+    /**
+     * Панель з'являється, коли основний ряд кнопок ПОВНІСТЮ поза екраном (у будь-який
+     * бік). На 390×844 «Купити» стояла на y=850, тобто нижче краю — і людина бачила ціну
+     * без кнопки. rootMargin зверху — поправка на липку шапку: кнопка під шапкою не видна.
+     */
+    const observer = new IntersectionObserver(([entry]) => setBuyRowHidden(!entry.isIntersecting), {
+      rootMargin: "-64px 0px 0px 0px",
+      threshold: 0,
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  /**
+   * ⚠️ КОНТРАКТ ІЗ ПЛАВАЮЧОЮ КНОПКОЮ АСИСТЕНТА: `useFabOffset(px)` з
+   * components/assistant/fab-offset.ts ставить `--fab-offset` на <html>, і FAB піднімається
+   * рівно на висоту панелі. Поки панель схована — 0 (змінна знімається).
+   *
+   * Висоту міряємо, а не хардкодимо: safe-area на iPhone і стара ціна над новою (знижка)
+   * роблять панель вищою за «типові» 64 px.
+   */
+  const [barHeight, setBarHeight] = useState(0);
+  useEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+    const ro = new ResizeObserver(() => setBarHeight(bar.offsetHeight));
+    ro.observe(bar);
+    return () => ro.disconnect();
+  }, []);
+  const reserved = stickyVisible ? barHeight : 0;
+  useFabOffset(reserved);
+
+  // Той самий резерв — під низом сторінки, інакше панель накриває останні рядки футера.
+  useEffect(() => {
+    if (reserved <= 0) return;
+    const body = document.body;
+    body.style.paddingBottom = `${reserved}px`;
+    return () => {
+      body.style.paddingBottom = "";
+    };
+  }, [reserved]);
+
   return (
     /* ДРУГА ПЛИТКА правої колонки — гроші й дії («Сайт §3»).
-     * Артикул і бейдж наявності, що стояли тут раніше, переїхали в <IdentityPanel>:
-     * це плитка «що це за прилад», а тут — «скільки і як купити». */
+     * Артикул і бейдж наявності — у <IdentityPanel>: там «що це за прилад», тут — «скільки
+     * і як купити». */
     <div className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4">
       <div className="flex flex-wrap items-end gap-3">
         {/* size="2xl" — пряме прохання замовника: «плитка з ціною більшого шрифту». */}
@@ -71,7 +221,7 @@ export function BuyPanel({ product }: { product: ProductDetail }) {
         {discount !== null && <DiscountBadge amount={discount} locale={locale} className="mb-2" />}
       </div>
 
-      {/* Бейдж «оплата частинами» — з тултипом (на сторінці товару це доречно). */}
+      {/* Бейдж «оплата частинами» — лише з прапорцем товару, з тултипом. */}
       {product.installment_available && product.installment_max_payments && (
         <Tooltip>
           <TooltipTrigger
@@ -94,105 +244,50 @@ export function BuyPanel({ product }: { product: ProductDetail }) {
       )}
 
       <div className="flex flex-col gap-2">
-        {/* ── «Купити» + «Купити в 1 клік» — В ОДИН РЯД, ЗАВЖДИ ────────────
-         *
-         * Замовник (Сайт §3): «у нас зараз довгі кнопки кожна з нового рядка, можна
-         * зробити МЕНШІ в один ряд». Раніше обидві були `w-full` у flex-col — два
-         * повноширинні прямокутники один під одним.
-         *
-         * ⚠️ `grid-cols-2`, а не `flex-col sm:flex-row`. Проміжний варіант тримав ряд
-         * лише від 640 px, тобто на телефоні задача лишалась невиконаною — а дивляться
-         * картку товару переважно з телефона. Grid дає рівно половину ширини кожній
-         * кнопці й не залежить від довжини підпису.
-         *
-         * ⚠️ Підпис «в 1 клік» на вузькому екрані КОРОТШИЙ (`buyOneClickShort`). Повні
-         * 17 символів у півширини 360-піксельного екрана або переносяться в два рядки
-         * всередині кнопки, або обрізаються — тобто ряд виглядав би гірше за стовпчик.
-         * Скорочується тільки підпис, дія та сама.
-         *
-         * ⚠️ `size="lg"` (h-9), а не `xl` (h-10) — це друга половина вимоги, «менші».
-         * Нижче h-9 не опускаємось: це поріг зручного натискання пальцем.
-         */}
-        {/* Коли товару немає, друга кнопка не рендериться — інакше «Повідомити про
-            наявність» лишилась би теліпатись у половині ширини з порожнечею поруч. */}
-        <div className={cn("grid gap-2", isOut ? "grid-cols-1" : "grid-cols-2")}>
-          <Button
-            size="lg"
-            variant={isOut ? "secondary" : "default"}
-            className="w-full"
-            /** Та сама логіка, що в картці товару: одразу показуємо кошик, а не тост. */
-            onClick={() => {
-              if (isOut) {
-                toast(t("product.notifyWhenAvailable"), { description: product.name });
-                return;
-              }
-              if (inCart) {
-                openCart(true);
-                return;
-              }
-              addAndOpenCart(product.id);
-            }}
-          >
-            {isOut
-              ? t("product.notifyWhenAvailable")
-              : hydrated && inCart
-                ? t("product.inCart")
-                : t("product.buy")}
-          </Button>
+        {/* Ряд, за яким стежить липка панель: поки він на екрані, панелі немає. */}
+        <div ref={buyRowRef} className="flex flex-col gap-2">
+          {primaryButton()}
 
-          {/* Кнопка БЕЗ onClick була найгіршим із можливих станів: клік не робив АБСОЛЮТНО
-              нічого — ні модалки, ні тосту, ні помилки в консолі. Людина не могла зрозуміти,
-              чи спрацював клік, чи завис браузер. Тепер відкриває модалку з реальними
-              телефонами (див. OneClickDialog — там пояснено, чому саме телефони, а не форма). */}
+          {/* Коли товару немає, другої кнопки немає: «Повідомити про наявність» лишається одна.
+              Дзвінок — outline, бо це запасний шлях, а не головна дія (див. OneClickDialog). */}
           {!isOut && (
             <Button
-              variant="contrast"
-              size="lg"
-              className="w-full"
+              variant="outline"
+              size="2xl"
+              className="w-full text-sm font-medium"
               onClick={() => setOneClickOpen(true)}
             >
-              <span className="sm:hidden">{t("product.buyOneClickShort")}</span>
-              <span className="max-sm:hidden">{t("product.buyOneClick")}</span>
+              <Phone aria-hidden className="size-4" />
+              {t("product.orderByPhone")}
             </Button>
           )}
         </div>
 
-        {/* ⚠️ Зворотна дія до «Купити». Прибрати товар з кошика можна було ЛИШЕ зі
-            сторінки кошика: людина, що передумала прямо на картці товару, мусила йти
-            в /cart шукати там цей самий товар. Кнопка з'являється тільки коли є що
-            прибирати, тож у звичайному стані панель не роздувається. */}
-        {hydrated && inCart && (
-          <div className="flex items-center justify-between gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground"
-              onClick={() => {
-                removeFromCart(product.id);
-                toast.success(t("cart.removed"), { description: product.name });
-              }}
-            >
-              <Trash2 className="size-4" />
-              {t("product.removeFromCart")}
-            </Button>
-
-            <Link
-              href={localePath(locale, "/cart")}
-              className="text-sm text-primary hover:underline"
-            >
-              {t("product.goToCart")}
-            </Link>
-          </div>
+        {/* ⚠️ Зворотна дія до «Купити»: передумав прямо на картці — прибрав, не йдучи в /cart.
+            Посилання «Перейти в кошик», що стояло поруч, прибране: тепер це робить сама
+            головна кнопка, а два однакові підписи з різною дією плутали. */}
+        {inCart && (
+          <Button
+            variant="ghost"
+            size="lg"
+            className="h-11 w-fit text-muted-foreground"
+            onClick={() => {
+              removeFromCart(product.id);
+              toast.success(t("cart.removed"), { description: product.name });
+            }}
+          >
+            <Trash2 className="size-4" />
+            {t("product.removeFromCart")}
+          </Button>
         )}
       </div>
 
-      {/* Той самий кегль, що й у «Купити» вище: ряд кнопок різної висоти читається як
-          недбалість, а не як ієрархія. */}
+      {/* h-11 — зона натискання 44 px (аудит: 36 px на телефоні). */}
       <div className="flex gap-2">
         <Button
           variant="outline"
           size="lg"
-          className="flex-1"
+          className="h-11 flex-1"
           aria-pressed={hydrated ? isWished : undefined}
           onClick={() => {
             toggleWish(product.id);
@@ -209,6 +304,7 @@ export function BuyPanel({ product }: { product: ProductDetail }) {
         <Button
           variant="outline"
           size="lg"
+          className="size-11"
           aria-label={isComparing ? t("product.removeFromCompare") : t("product.addToCompare")}
           aria-pressed={hydrated ? isComparing : undefined}
           onClick={() => {
@@ -228,13 +324,43 @@ export function BuyPanel({ product }: { product: ProductDetail }) {
         </Button>
       </div>
 
-      {product.warranty_months && (
-        <p className="text-xs text-muted-foreground">
-          {t("product.warrantyFromManufacturer")} ·{" "}
-          <span className="tnum">
-            {t("product.warrantyMonths", { n: product.warranty_months })}
-          </span>
-        </p>
+      {/* Факти про покупку — коротким списком, без жодного вигаданого слова (див. facts). */}
+      <dl className="flex flex-col gap-1.5 border-t border-border pt-3 text-xs">
+        {facts.map((fact) => (
+          <div key={fact.label} className="flex gap-1.5">
+            <dt className="shrink-0 text-muted-foreground">{fact.label}:</dt>
+            <dd className="text-foreground">{fact.value}</dd>
+          </div>
+        ))}
+      </dl>
+
+      {/* ── Липка панель «ціна + Купити» (лише < lg) ─────────────────────────
+       * Рендериться завжди, а ховається зсувом униз: так немає стрибка розмітки й
+       * анімація дешева. Схована — `inert` + aria-hidden, щоб Tab і скрінрідер не
+       * знаходили невидимі кнопки. */}
+      {!isOut && (
+        <div
+          ref={barRef}
+          aria-hidden={!stickyVisible}
+          inert={!stickyVisible}
+          className={cn(
+            "fixed inset-x-0 bottom-0 z-30 border-t border-border bg-card/95 px-4 pt-2 backdrop-blur lg:hidden",
+            "pb-[calc(0.5rem+env(safe-area-inset-bottom))] transition-transform duration-200",
+            stickyVisible ? "translate-y-0" : "translate-y-full",
+          )}
+        >
+          <div className="mx-auto flex max-w-xl items-center gap-3">
+            <Price
+              price={product.price}
+              oldPrice={product.old_price}
+              locale={locale}
+              size="lg"
+              reserveOldPriceSpace={false}
+              className="shrink-0"
+            />
+            {primaryButton("flex-1")}
+          </div>
+        </div>
       )}
 
       <OneClickDialog product={product} open={oneClickOpen} onOpenChange={setOneClickOpen} />

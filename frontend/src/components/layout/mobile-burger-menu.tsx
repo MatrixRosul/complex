@@ -23,11 +23,12 @@ import { formatPhone } from "@/lib/format";
 import { useCompareStore } from "@/store/compare";
 import { useWishlistStore } from "@/store/wishlist";
 import { useHydrated } from "@/hooks/use-hydrated";
-import type { CategoryOut, ContactsOut, MenuItemOut } from "@/lib/api/types";
+import type { CategoryOut, ContactsOut } from "@/lib/api/types";
 import type { CategoryEmblemData } from "@/lib/category-icons";
 
 import { CategoryEmblem } from "./category-icon";
 import { LocaleSwitcher } from "./locale-switcher";
+import type { InfoNav } from "./nav-links";
 import { ThemeToggle } from "./theme-toggle";
 
 /**
@@ -41,17 +42,21 @@ import { ThemeToggle } from "./theme-toggle";
  *   Каталог › · Мої бажання › · Порівняння › · Інформація › · Покупцям ›
  *   + Час роботи · Контакти · перемикачі мови й теми
  *
+ * ⚠️ «Інформація ›» і «Покупцям ›» показуються ЛИШЕ коли всередині є хоч одне посилання
+ * (склад рахує getInfoNav, спільний із футером). Було: обидва рядки відкривали ПОРОЖНІ
+ * панелі — у CMS-меню заведена тільки верхня смуга, блоки info/buyers були пусті.
+ *
  * ⚠️ «Каталог ›» відкриває ДРУГИЙ РІВЕНЬ УСЕРЕДИНІ ТОГО Ж Sheet (slide-in),
  * а не вкладений Sheet: вкладені діалоги ламають фокус-трап і кнопку «Назад» на Android.
  */
 export function MobileBurgerMenu({
   categories,
-  menuItems,
+  infoNav,
   contacts,
   iconOf,
 }: {
   categories: CategoryOut[];
-  menuItems: MenuItemOut[];
+  infoNav: InfoNav;
   contacts: ContactsOut;
   iconOf: Record<string, CategoryEmblemData>;
 }) {
@@ -72,8 +77,11 @@ export function MobileBurgerMenu({
     setTimeout(() => setLevel("root"), 200);
   };
 
-  const infoItems = menuItems.filter((m) => m.block === "info");
-  const buyersItems = menuItems.filter((m) => m.block === "buyers");
+  // «Новини» — звичайний пункт «Інформації», але лише коли новини справді є.
+  const infoLinks = infoNav.hasNews
+    ? [...infoNav.info, { key: "news", title: t("news.title"), url: "/news" }]
+    : infoNav.info;
+  const buyersLinks = infoNav.buyers;
 
   return (
     <Sheet
@@ -83,9 +91,17 @@ export function MobileBurgerMenu({
         if (!next) setTimeout(() => setLevel("root"), 200);
       }}
     >
+      {/* size-11 = 44 px зони тапу (WCAG 2.5.8): було icon-lg = 36 px — найменша ціль
+          у шапці, хоча це головний вхід у навігацію на телефоні. -ml-1 повертає іконку
+          на ту саму лінію (+8 px зони = по 4 з боків), — зона росте, а візуально нічого не зсувається. */}
       <SheetTrigger
         render={
-          <Button variant="ghost" size="icon-lg" aria-label={t("nav.menu")} className="lg:hidden">
+          <Button
+            variant="ghost"
+            size="icon-lg"
+            aria-label={t("nav.menu")}
+            className="-ml-1 size-11 shrink-0 lg:hidden"
+          >
             <Menu className="size-5" />
           </Button>
         }
@@ -115,6 +131,7 @@ export function MobileBurgerMenu({
               badge={hydrated && wishCount > 0 ? wishCount : undefined}
               href={localePath(locale, "/wishlist")}
               onClick={close}
+              prefetch={false}
             />
             <MenuRow
               icon={<Scale className="size-5" />}
@@ -122,27 +139,33 @@ export function MobileBurgerMenu({
               badge={hydrated && compareCount > 0 ? compareCount : undefined}
               href={localePath(locale, "/compare")}
               onClick={close}
+              prefetch={false}
             />
-            <MenuRow
-              icon={<Info className="size-5" />}
-              label={t("nav.info")}
-              onClick={() => setLevel("info")}
-            />
-            <MenuRow
-              icon={<ShoppingBag className="size-5" />}
-              label={t("nav.forBuyers")}
-              onClick={() => setLevel("buyers")}
-            />
+            {infoLinks.length > 0 && (
+              <MenuRow
+                icon={<Info className="size-5" />}
+                label={t("nav.info")}
+                onClick={() => setLevel("info")}
+              />
+            )}
+            {buyersLinks.length > 0 && (
+              <MenuRow
+                icon={<ShoppingBag className="size-5" />}
+                label={t("nav.forBuyers")}
+                onClick={() => setLevel("buyers")}
+              />
+            )}
 
             {/* ── Час роботи (INPUTS §4) ─────────────────────────────── */}
             <section className="border-b border-border p-4">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {/* <p>, а не <h2>: підпис у меню — не розділ контенту сторінки. */}
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 {t("nav.workingHours")}
-              </h2>
+              </p>
               <dl className="mt-3 space-y-1.5">
                 {contacts.working_hours.map((wh) => (
                   <div key={wh.days} className="flex items-center justify-between text-sm">
-                    <dt className="text-muted-foreground">{wh.days}</dt>
+                    <dt className="whitespace-nowrap text-muted-foreground">{wh.days}</dt>
                     <dd className="font-medium text-foreground tnum">{wh.time}</dd>
                   </div>
                 ))}
@@ -151,15 +174,15 @@ export function MobileBurgerMenu({
 
             {/* ── Контакти: телефони як tel: посилання ───────────────── */}
             <section className="border-b border-border p-4">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 {t("nav.contacts")}
-              </h2>
+              </p>
               <ul className="mt-3 space-y-2">
                 {contacts.phones.map((phone) => (
                   <li key={phone}>
                     <a
                       href={`tel:${phone}`}
-                      className="flex items-center gap-2 text-sm font-medium text-foreground tnum"
+                      className="flex items-center gap-2 whitespace-nowrap text-sm font-medium text-foreground tnum"
                     >
                       <Phone aria-hidden className="size-4 text-muted-foreground" />
                       {formatPhone(phone)}
@@ -202,11 +225,12 @@ export function MobileBurgerMenu({
             title={level === "info" ? t("nav.info") : t("nav.forBuyers")}
             onBack={() => setLevel("root")}
           >
-            {(level === "info" ? infoItems : buyersItems).map((item) => (
+            {(level === "info" ? infoLinks : buyersLinks).map((item) => (
               <Link
-                key={item.id}
+                key={item.key}
                 href={localePath(locale, item.url)}
                 onClick={close}
+                prefetch={false}
                 className="flex h-14 items-center border-b border-border px-4 text-base text-foreground"
               >
                 {item.title}
@@ -226,12 +250,14 @@ function MenuRow({
   badge,
   href,
   onClick,
+  prefetch,
 }: {
   icon: React.ReactNode;
   label: string;
   badge?: number;
   href?: string;
   onClick?: () => void;
+  prefetch?: boolean;
 }) {
   const content = (
     <>
@@ -251,7 +277,7 @@ function MenuRow({
   );
 
   return href ? (
-    <Link href={href} onClick={onClick} className={className}>
+    <Link href={href} onClick={onClick} prefetch={prefetch} className={className}>
       {content}
     </Link>
   ) : (

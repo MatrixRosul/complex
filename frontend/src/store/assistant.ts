@@ -1,7 +1,7 @@
 "use client";
 
 import { create } from "zustand";
-import { persist, createJSONStorage } from "zustand/middleware";
+import { persist, createJSONStorage, type StateStorage } from "zustand/middleware";
 import type { AssistantProduct } from "@/lib/api/assistant";
 
 /**
@@ -19,14 +19,13 @@ import type { AssistantProduct } from "@/lib/api/assistant";
  *
  * НУДЖ (проактивна бульбашка «Я ШІ-помічник, допомогти?»):
  *   `hasOpenedChat` / `nudgeDismissedAt` — persist (переживають F5): якщо людина ХОЧ РАЗ
- *      відкрила чат, більше не смикаємо ніколи; після закриття бульбашки — пауза NUDGE_COOLDOWN_MS.
+ *      відкрила чат АБО закрила бульбашку хрестиком — більше не смикаємо НІКОЛИ.
+ *      (Раніше після закриття була пауза 7 днів; аудит 05.10.2026 — бульбашка на мобільному
+ *      перекривала CTA, тож «ні» від людини тепер остаточне.)
  *   `nudgeVisible` — ПОЗА partialize: бульбашка видима лише в поточній вкладці, не «оживає» після F5.
  * ⚠️ Версію стору НЕ піднімаємо: нові поля відсутні у збереженому v1, і zustand змерджить їх
  *    з початкових значень (shallow-merge persisted поверх initialState) — історія чату не втрачається.
  */
-
-/** Пауза між показами бульбашки після того, як користувач її закрив. */
-export const NUDGE_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000; // 7 днів
 
 export type AssistantLink = {
   url: string;
@@ -41,6 +40,8 @@ export type AssistantMessage = {
   link?: AssistantLink | null;
   /** true, якщо це повідомлення — SSE-подія `error` (бюджет, refusal, мережа). */
   isError?: boolean;
+  /** Під помилкою показати телефони магазину (помічник недоступний — хай людина подзвонить). */
+  showContacts?: boolean;
   createdAt: number;
 };
 
@@ -56,7 +57,7 @@ type AssistantState = {
 
   /** Чи відкривав користувач чат хоч раз. true → нудж більше не показуємо ніколи. */
   hasOpenedChat: boolean;
-  /** Коли востаннє закрили бульбашку (для паузи NUDGE_COOLDOWN_MS). null → ще не закривали. */
+  /** Коли закрили бульбашку хрестиком. Не null → бульбашку більше не показуємо ніколи. */
   nudgeDismissedAt: number | null;
   /** Чи видима бульбашка ЗАРАЗ (стан вкладки, не persist). */
   nudgeVisible: boolean;
@@ -67,8 +68,10 @@ type AssistantState = {
 
   /** Показати бульбашку (кличе хук-тригер за сигналом залученості). */
   showNudge: () => void;
-  /** Користувач закрив бульбашку хрестиком — ставимо паузу, ховаємо. */
+  /** Користувач закрив бульбашку хрестиком — ховаємо назавжди. */
   dismissNudge: () => void;
+  /** Сховати бульбашку БЕЗ «ні» від людини (перейшли на сторінку, де вона заважає). */
+  hideNudge: () => void;
 
   setSessionToken: (token: string) => void;
   setStreaming: (value: boolean) => void;
@@ -80,10 +83,39 @@ type AssistantState = {
   appendAssistantToken: (id: string, delta: string) => void;
   setAssistantProducts: (id: string, products: AssistantProduct[]) => void;
   setAssistantLink: (id: string, link: AssistantLink) => void;
-  setAssistantError: (id: string, message: string) => void;
+  setAssistantError: (id: string, message: string, showContacts?: boolean) => void;
 
   /** Нова розмова: історія й токен сесії скидаються, бекенд заведе нову сесію сам. */
   reset: () => void;
+};
+
+/**
+ * localStorage, що ніколи не кидає. Safari в приватному режимі, заблоковані cookies,
+ * переповнена квота — і `setItem` летить винятком просто з обробника кліку (наприклад,
+ * хрестика бульбашки). Краще забути стан, ніж зламати кнопку.
+ */
+const safeLocalStorage: StateStorage = {
+  getItem: (name) => {
+    try {
+      return window.localStorage.getItem(name);
+    } catch {
+      return null;
+    }
+  },
+  setItem: (name, value) => {
+    try {
+      window.localStorage.setItem(name, value);
+    } catch {
+      // нема куди зберегти — живемо без persist
+    }
+  },
+  removeItem: (name) => {
+    try {
+      window.localStorage.removeItem(name);
+    } catch {
+      // див. setItem
+    }
+  },
 };
 
 const makeId = (): string =>
@@ -116,6 +148,7 @@ export const useAssistantStore = create<AssistantState>()(
 
       showNudge: () => set({ nudgeVisible: true }),
       dismissNudge: () => set({ nudgeVisible: false, nudgeDismissedAt: Date.now() }),
+      hideNudge: () => set({ nudgeVisible: false }),
 
       setSessionToken: (token) => set({ sessionToken: token }),
       setStreaming: (value) => set({ isStreaming: value }),
@@ -157,10 +190,10 @@ export const useAssistantStore = create<AssistantState>()(
           messages: state.messages.map((m) => (m.id === id ? { ...m, link } : m)),
         })),
 
-      setAssistantError: (id, message) =>
+      setAssistantError: (id, message, showContacts = false) =>
         set((state) => ({
           messages: state.messages.map((m) =>
-            m.id === id ? { ...m, text: message, isError: true } : m,
+            m.id === id ? { ...m, text: message, isError: true, showContacts } : m,
           ),
         })),
 
@@ -169,7 +202,7 @@ export const useAssistantStore = create<AssistantState>()(
     {
       name: "complex.assistant",
       version: 1,
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => safeLocalStorage),
       // Явний whitelist: isOpen/isStreaming/streamPhase/nudgeVisible НІКОЛИ не потрапляють
       // у localStorage (стан вкладки). hasOpenedChat/nudgeDismissedAt — навпаки, persist:
       // рішення «не смикати цю людину» має пережити перезавантаження й нові вкладки.

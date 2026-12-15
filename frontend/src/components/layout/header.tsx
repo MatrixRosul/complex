@@ -18,6 +18,7 @@ import { CategoryQuickNav } from "./category-quick-nav";
 import { HeaderActions } from "./header-actions";
 import { LocaleSwitcher } from "./locale-switcher";
 import { MobileBurgerMenu } from "./mobile-burger-menu";
+import { getInfoNav } from "./nav-links";
 import { SearchBar } from "./search-bar";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -31,7 +32,7 @@ export async function Header({ locale }: { locale: Locale }) {
 
   // ⚠️ safe(): хедер — у layout, ВИЩЕ за error.tsx. Якщо бекенд моргнув, сайт має
   // лишитись клікабельним (лого, пошук, кошик), а не впасти цілком у global-error.
-  const [categories, quickNav, menuItems, contacts, banners] = await Promise.all([
+  const [categories, quickNav, menuItems, contacts, banners, infoNav] = await Promise.all([
     safe(api.getCategoryTree(lang), []),
     // Рядок під шапкою — НЕ підмножина дерева: замовник відмічає категорії галочкою в
     // адмінці, і серед них бувають підкатегорії та віртуальні («Акції», «Уцінка»).
@@ -41,6 +42,8 @@ export async function Header({ locale }: { locale: Locale }) {
     // Банери потрібні хедеру заради вузької реклами в dropdown каталогу (home_side):
     // dropdown відкривається з будь-якої сторінки, тож дані тягне саме хедер.
     safe(api.getBanners(lang), []),
+    // Склад «Інформація» / «Покупцям» для бургера — той самий, що у футері.
+    getInfoNav(lang),
   ]);
 
   // Вузька вертикальна реклама у відкритому dropdown — та сама, що в inline-сайдбарі
@@ -156,11 +159,17 @@ export async function Header({ locale }: { locale: Locale }) {
           попросив ЩЕ більше, тому 96. Ціна відома і прийнята свідомо: шапка
           липка, тож ці пікселі з'їдають видиму частину КОЖНОЇ сторінки.
           Далі рости нікуди — на ноутбуці 768 px разом зі смугою і рядком
-          розділів це вже понад чверть екрана. */}
-      <div className="container-complex flex h-24 items-center gap-4">
+          розділів це вже понад чверть екрана.
+          ⚠️ ТІЛЬКИ ВІД md. На телефоні 96 px рядка + рядок пошуку давали липку шапку
+          161 px — 19% екрана на кожній сторінці товару. Ітерації замовника стосувались
+          десктопа (лого поруч із широким пошуком), на телефоні рядок тримає лише лого й
+          іконки, тож h-16 і компактний пошук нижче: шапка ~117 px.
+          ⚠️ gap-2 до sm: на 360–375 px рядок (бургер · лого · 3 іконки) з gap-4 виходив
+          на 380 px — документ їздив убік, а кошик обрізався. */}
+      <div className="container-complex flex h-16 items-center gap-2 sm:gap-4 md:h-24">
         <MobileBurgerMenu
           categories={categories}
-          menuItems={menuItems}
+          infoNav={infoNav}
           contacts={contacts}
           iconOf={iconOf}
         />
@@ -206,25 +215,38 @@ export async function Header({ locale }: { locale: Locale }) {
            * useTheme: клас .dark стоїть на <html> ще ДО гідратації (інлайн-скрипт
            * next-themes), тож потрібна картинка видима з першого кадру — без спалаху
            * чужим логотипом і без розсинхрону сервер/клієнт.
+           *
+           * ⚠️ ВАГА. Було: PNG 720 px (44 + 43 КБ), обидва з `priority` — тобто ОБИДВА
+           * preload'ились на кожній сторінці, хоча видно один, і шириною вчетверо
+           * більші за показ (~182 px). Тепер WebP 364 px (2× найбільшого показу,
+           * lossless: 13 + 9 КБ; PNG-оригінали лишились у public/images як джерело).
+           * Preload прибраний з обох: тема відома лише на клієнті, а preload «навмання»
+           * в половині випадків качає не той файл. Світле лого (тема за замовчуванням)
+           * — eager + fetchPriority=high; темне — lazy: браузер не вантажить lazy-картинку
+           * з display:none, тож у світлій темі воно не качається зовсім. Стрибка макета
+           * немає — width/height задають пропорцію, місце зарезервоване до завантаження.
+           *
+           * Висота: h-10 до 400 px — на 320–375 px із h-12 рядок шапки не влазив.
            */}
           <Image
-            src="/images/logo.png"
+            src="/images/logo.webp"
             alt={t("brand.name")}
-            width={720}
-            height={222}
-            priority
+            width={364}
+            height={113}
+            loading="eager"
+            fetchPriority="high"
             draggable={false}
-            className="pointer-events-none h-12 w-auto md:h-14 dark:hidden"
+            className="pointer-events-none h-10 w-auto min-[400px]:h-12 md:h-14 dark:hidden"
           />
           <Image
-            src="/images/logo-light.png"
+            src="/images/logo-light.webp"
             alt=""
             aria-hidden
-            width={720}
-            height={222}
-            priority
+            width={364}
+            height={113}
+            loading="lazy"
             draggable={false}
-            className="pointer-events-none hidden h-12 w-auto md:h-14 dark:block"
+            className="pointer-events-none hidden h-10 w-auto min-[400px]:h-12 md:h-14 dark:block"
           />
         </Link>
 
@@ -234,7 +256,7 @@ export async function Header({ locale }: { locale: Locale }) {
 
         <SearchBar className="mx-2 hidden flex-1 md:flex" />
 
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center">
           <HeaderActions />
         </div>
       </div>
@@ -242,8 +264,9 @@ export async function Header({ locale }: { locale: Locale }) {
       {/* ── Рядок розділів: те, що замовник відмітив в адмінці (порожньо → рядка немає) ── */}
       <CategoryQuickNav items={quickNavItems} />
 
-      {/* Пошук на мобільному — окремим рядком, бо в один рядок не влазить. */}
-      <div className="container-complex pb-3 md:hidden">
+      {/* Пошук на мобільному — окремим рядком, бо в один рядок не влазить.
+          pb-2 + поле h-11 (у SearchBar до md) замість pb-3 + h-13: рядок на 12 px нижчий. */}
+      <div className="container-complex pb-2 md:hidden">
         <SearchBar />
       </div>
     </header>

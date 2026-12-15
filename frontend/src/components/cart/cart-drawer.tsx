@@ -31,6 +31,14 @@ import { ApiErrorState } from "@/components/api-error";
  * Інакше компонент висить у Providers на кожній сторінці й ганяє bulk-запит цін
  * при кожній зміні кошика — навіть коли ніхто цей кошик не дивиться.
  */
+
+/**
+ * Зона натиску 44×44 на сенсорних екранах при видимій кнопці 28×28 (аудит 05.10.2026).
+ * Саму кнопку НЕ збільшуємо: у шухляді ~200 px на колонку, і степер 44+28+44 разом
+ * з ціною туди не влазить. Невидимий ::after розширює зону на 8 px з кожного боку.
+ */
+const TOUCH_HIT_AREA = "relative pointer-coarse:after:absolute pointer-coarse:after:-inset-2";
+
 export function CartDrawer() {
   const t = useT();
   const open = useCartStore((s) => s.isOpen);
@@ -155,6 +163,7 @@ function CartDrawerBody({ onClose }: { onClose: () => void }) {
                         <Button
                           variant="ghost"
                           size="icon-sm"
+                          className={TOUCH_HIT_AREA}
                           aria-label={t("cart.decrease")}
                           disabled={item.qty <= 1}
                           onClick={() => setQty(item.id, item.qty - 1)}
@@ -170,6 +179,7 @@ function CartDrawerBody({ onClose }: { onClose: () => void }) {
                         <Button
                           variant="ghost"
                           size="icon-sm"
+                          className={TOUCH_HIT_AREA}
                           aria-label={t("cart.increase")}
                           onClick={() => setQty(item.id, item.qty + 1)}
                         >
@@ -177,7 +187,8 @@ function CartDrawerBody({ onClose }: { onClose: () => void }) {
                         </Button>
                       </div>
 
-                      <span className="price text-base font-bold text-price-regular">
+                      {/* nowrap: інакше «42 750 ₴» ламалось на «42 750 / ₴» у вузькій шухляді. */}
+                      <span className="price shrink-0 text-base font-bold whitespace-nowrap text-price-regular">
                         {formatPrice(item.line_total, locale)} ₴
                       </span>
                     </div>
@@ -186,7 +197,7 @@ function CartDrawerBody({ onClose }: { onClose: () => void }) {
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    className="self-start"
+                    className={cn("self-start", TOUCH_HIT_AREA)}
                     aria-label={t("cart.remove")}
                     onClick={() => remove(item.id)}
                   >
@@ -203,7 +214,7 @@ function CartDrawerBody({ onClose }: { onClose: () => void }) {
           <span className="text-sm text-muted-foreground">
             {t("cart.total")} · {t("cart.units", { n: units })}
           </span>
-          <span className="price text-price-lg text-price-regular">
+          <span className="price text-price-lg whitespace-nowrap text-price-regular">
             {isLoading && !data ? (
               <Skeleton className="h-6 w-24" />
             ) : (

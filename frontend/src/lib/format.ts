@@ -18,6 +18,26 @@ export function formatPrice(value: string | number, locale: Locale = "uk"): stri
   }).format(n);
 }
 
+/**
+ * Множина за правилами мови: «1 товар · 3 товари · 24 товари · 25 товарів».
+ *
+ * `forms` — рядок із трьох форм через «|» у порядку one|few|many (так вони й лежать
+ * у словнику: "{n} товар|{n} товари|{n} товарів"). Плейсхолдери підставляє t() ДО
+ * виклику, тут лише вибір форми.
+ *
+ * ⚠️ Правило вибирає Intl.PluralRules, а не саморобне `n % 10`: 11–14 — «many»,
+ * хоча закінчуються на 1–4, і саме на цьому ламаються ручні реалізації.
+ * Рядок без «|» повертається як є — ключ, ще не переведений у множинний формат, не ламається.
+ */
+export function plural(locale: Locale, n: number, forms: string): string {
+  const parts = forms.split("|");
+  if (parts.length < 3) return parts[0];
+  const rule = new Intl.PluralRules(LOCALE_TAG[locale]).select(n);
+  if (rule === "one") return parts[0];
+  if (rule === "few") return parts[1];
+  return parts[2];
+}
+
 /** «24 990 ₴» — символ валюти окремо, щоб можна було стилізувати. */
 export function formatPriceWithCurrency(value: string | number, locale: Locale = "uk"): string {
   return `${formatPrice(value, locale)} ₴`;

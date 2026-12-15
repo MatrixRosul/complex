@@ -1,7 +1,9 @@
 "use client";
 
-import { Phone } from "lucide-react";
+import Link from "next/link";
+import { Phone, ShoppingCart } from "lucide-react";
 
+import { buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -9,26 +11,27 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useT } from "@/i18n/provider";
+import { cn } from "@/lib/utils";
+import { useLocale, useT } from "@/i18n/provider";
+import { localePath } from "@/i18n/config";
+import { formatPhone } from "@/lib/format";
 import { PHONES } from "@/lib/site";
+import { useCartStore } from "@/store/cart";
 import type { ProductDetail } from "@/lib/api/types";
 
 /**
- * «Купити в 1 клік» — ЧЕСНИЙ варіант, поки немає `POST /orders`.
+ * «Замовити по телефону» (колишнє «Купити в 1 клік»).
  *
- * ⚠️ ЧОМУ НЕ ФОРМА З ПОЛЕМ «ТЕЛЕФОН».
- * Спокуса очевидна: показати інпут, зібрати номер, сказати «ми передзвонимо». Але роутера
- * замовлень на бекенді НЕМАЄ (`createOrder` чесно кидає 501), і подіти цей номер НІКУДИ —
- * він помер би в стейті вкладки. Це не «заглушка», це ОБІЦЯНКА, якої ніхто не виконає:
- * людина чекає дзвінка, якого не буде. Мовчазний no-op поганий, але фальшива форма — гірша,
- * бо створює хибну впевненість, що замовлення прийнято.
+ * ⚠️ ЩО ЗМІНИЛОСЬ (аудит 05.10.2026). Модалка казала «Онлайн-оформлення поки недоступне»,
+ * хоча кошик і `POST /orders` давно працюють — тобто відмовляла від покупки на сайті, що
+ * вміє продавати. Окремого «швидкого замовлення» на бекенді НЕМАЄ (backend/orders/api.py:
+ * лише повний чекаут і читання по токену), тож форму «лишіть номер» не робимо — номер не
+ * мав би куди піти.
  *
- * Тому модалка не ІМІТУЄ оформлення, а дає СПРАВЖНІЙ спосіб купити просто зараз: реальні
- * телефони магазину (tel: — на мобільному це один тап до дзвінка) і код товару, який
- * менеджер вб'є в свою систему. Це працює вже сьогодні, нічого не вигадує і не бреше.
+ * Тому чесно: дзвінок (реальні телефони, tel:, відформатовані як у шапці) АБО звичайне
+ * оформлення — кнопка кладе товар у кошик і веде просто на /checkout.
  *
- * Коли з'явиться `POST /orders` — сюди приїде справжня форма, і саме цей компонент
- * стане єдиним місцем зміни.
+ * Коли з'явиться quick-order ендпоінт — форма приїде сюди, цей компонент єдине місце зміни.
  */
 export function OneClickDialog({
   product,
@@ -40,6 +43,9 @@ export function OneClickDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const t = useT();
+  const locale = useLocale();
+  const add = useCartStore((s) => s.add);
+  const inCart = useCartStore((s) => s.lines.some((l) => l.id === product.id));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -53,27 +59,39 @@ export function OneClickDialog({
           {/* Код товару — те, що менеджер попросить першим. */}
           <div className="rounded-lg border border-border bg-muted/50 p-3">
             <p className="text-xs text-muted-foreground">{t("product.oneClickCode")}</p>
-            <p className="product-code mt-1 text-lg font-semibold text-foreground">
-              {product.sku}
-            </p>
+            <p className="product-code mt-1 text-lg font-semibold text-foreground">{product.sku}</p>
             <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{product.name}</p>
           </div>
 
-          {/* tel: — на телефоні це один тап до дзвінка, а не «перепишіть номер вручну». */}
+          {/* tel: — на телефоні це один тап до дзвінка. Показ — з пробілами, як у шапці. */}
           <div className="flex flex-col gap-2">
             {PHONES.map((phone) => (
               <a
                 key={phone}
                 href={`tel:${phone}`}
-                className="flex items-center gap-2 rounded-md border border-border px-3 py-2.5 text-sm font-medium text-foreground transition-colors hover:border-input hover:bg-accent"
+                className="flex min-h-11 items-center gap-2 rounded-md border border-border px-3 py-2.5 text-sm font-medium text-foreground transition-colors hover:border-input hover:bg-accent tnum"
               >
                 <Phone aria-hidden className="size-4 text-muted-foreground" />
-                {phone}
+                {formatPhone(phone)}
               </a>
             ))}
           </div>
 
           <p className="text-xs text-muted-foreground">{t("product.oneClickHours")}</p>
+
+          {/* Шлях без дзвінка: товар у кошик (якщо ще не там) і одразу оформлення.
+              Звичайне посилання — працює і з відкритою модалкою, і без JS-навігації. */}
+          <Link
+            href={localePath(locale, "/checkout")}
+            onClick={() => {
+              if (!inCart) add(product.id);
+              onOpenChange(false);
+            }}
+            className={cn(buttonVariants({ size: "2xl" }), "w-full font-semibold")}
+          >
+            <ShoppingCart aria-hidden className="size-4" />
+            {t("product.oneClickCheckout")}
+          </Link>
         </div>
       </DialogContent>
     </Dialog>

@@ -41,6 +41,9 @@ export function SearchBar({
   const [items, setItems] = useState<Suggestion[]>([]);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  // Для якого запиту прийшла остання відповідь — щоб «Нічого не знайдено» не блимало
+  // під час дебаунсу, поки відповідь на НОВИЙ запит ще не прийшла.
+  const [fetchedFor, setFetchedFor] = useState("");
   // Індекс підсвіченого рядка для навігації клавіатурою; -1 — нічого не обрано.
   const [active, setActive] = useState(-1);
 
@@ -68,6 +71,7 @@ export function SearchBar({
         if (!res.ok) throw new Error(String(res.status));
         const data: { items: Suggestion[] } = await res.json();
         setItems(data.items ?? []);
+        setFetchedFor(query);
         setActive(-1);
       } catch (err) {
         if ((err as Error).name !== "AbortError") setItems([]);
@@ -126,8 +130,12 @@ export function SearchBar({
     }
   }
 
+  // Відповідь на поточний запит прийшла й порожня → показуємо це явно. Раніше дропдаун
+  // просто не з'являвся, і людина не розуміла: пошук не спрацював чи ще думає.
+  const nothingFound = !loading && items.length === 0 && fetchedFor === query;
+
   const showDropdown =
-    open && query.length >= MIN_CHARS && (loading || items.length > 0);
+    open && query.length >= MIN_CHARS && (loading || items.length > 0 || nothingFound);
 
   return (
     <div ref={rootRef} className={cn("relative w-full", className)}>
@@ -166,11 +174,13 @@ export function SearchBar({
             aria-label={t("search.placeholder")}
             // ⚠️ border-input (3.42:1), а НЕ border-border (1.27:1):
             // це контрол, для нього WCAG 1.4.11 вимагає 3:1.
-            className="h-13 w-full rounded-md border border-input bg-card pl-11 pr-3 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+            // h-11 до md: на телефоні пошук — окремий рядок ЛИПКОЇ шапки, і 52 px поля
+            // їли екран на кожній сторінці. 44 px — ще повноцінна зона тапу.
+            className="h-11 w-full md:h-13 rounded-md border border-input bg-card pl-11 pr-3 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
           />
         </div>
 
-        <Button type="submit" variant="secondary" size="xl" className="hidden h-13 px-6 text-base sm:inline-flex">
+        <Button type="submit" variant="secondary" size="xl" className="hidden h-11 px-6 text-base sm:inline-flex md:h-13">
           {t("search.submit")}
         </Button>
       </form>
@@ -184,6 +194,10 @@ export function SearchBar({
           {loading && items.length === 0 ? (
             <p className="px-4 py-6 text-center text-sm text-muted-foreground">
               {t("search.suggesting")}
+            </p>
+          ) : nothingFound ? (
+            <p role="status" className="px-4 py-6 text-center text-sm text-muted-foreground">
+              {t("search.nothingFound")}
             </p>
           ) : (
             <ul className="max-h-[70vh] overflow-y-auto py-1">

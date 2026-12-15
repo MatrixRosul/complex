@@ -451,7 +451,9 @@ export const httpApi: ComplexApi = {
 
   async getProduct(id, lang) {
     const data = await request<WireProductDetail | null>(`/products/${id}?lang=${lang}`, {
-      tags: [`product:${id}:${lang}`, `catalog:${lang}`],
+      // ⚠️ НЕ `catalog:*`: той тег скидається на збереження будь-якого ОДНОГО товару, і разом
+      // з ним перегенеровувались би всі картки сайту. `products:*` — лише масові зміни (синк).
+      tags: [`product:${id}:${lang}`, `products:${lang}`],
       revalidate: TTL.product,
       nullOn404: true,
     });
@@ -460,7 +462,7 @@ export const httpApi: ComplexApi = {
 
   async getRelatedProducts(id, lang) {
     const items = await request<WireProductListItem[]>(`/products/${id}/related?lang=${lang}`, {
-      tags: [`product:${id}:${lang}`],
+      tags: [`product:${id}:${lang}`, `products:${lang}`],
       revalidate: TTL.product,
     });
     return items.map(adaptListItem);
@@ -683,12 +685,15 @@ export const httpApi: ComplexApi = {
     );
   },
 
-  async getWarehouses(settlementRef) {
+  async getWarehouses(settlementRef, opts = {}) {
     if (!settlementRef) return [];
-    return request<NPWarehouseOut[]>(
-      `/delivery/warehouses?settlement=${encodeURIComponent(settlementRef)}`,
-      { revalidate: TTL.pages },
-    );
+    const params = new URLSearchParams({ settlement: settlementRef });
+    if (opts.category) params.set("category", opts.category);
+    if (opts.productId != null) params.set("product_id", String(opts.productId));
+    if (opts.limit != null) params.set("limit", String(opts.limit));
+    return request<NPWarehouseOut[]>(`/delivery/warehouses?${params}`, {
+      revalidate: TTL.pages,
+    });
   },
 
   /** POST → без кешу. Ціна доставки залежить від тарифів НП, а не від нашого ISR. */

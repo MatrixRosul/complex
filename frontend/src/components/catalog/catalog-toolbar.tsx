@@ -13,7 +13,8 @@ import {
 } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
-import { useT } from "@/i18n/provider";
+import { useLocale, useT } from "@/i18n/provider";
+import { plural } from "@/lib/format";
 import type { FacetGroup, PriceRange, SortKey } from "@/lib/api/types";
 
 import { FacetFilters } from "./facet-filters";
@@ -32,6 +33,7 @@ export function CatalogToolbar({
   priceRange: PriceRange;
 }) {
   const t = useT();
+  const locale = useLocale();
   const { sort, setSort, activeCount } = useCatalogParams();
   const [sheetOpen, setSheetOpen] = useState(false);
 
@@ -44,7 +46,7 @@ export function CatalogToolbar({
      */
     <div className="flex flex-wrap items-center justify-between gap-3">
       <span className="text-sm text-muted-foreground tnum">
-        {t("catalog.productsCount", { n: total })}
+        {plural(locale, total, t("catalog.productsCount", { n: total }))}
       </span>
 
       <div className="flex items-center gap-2">
@@ -67,12 +69,12 @@ export function CatalogToolbar({
             </SheetTitle>
 
             <div className="flex-1 overflow-y-auto p-4">
-              <FacetFilters facets={facets} priceRange={priceRange} />
+              <FacetFilters facets={facets} priceRange={priceRange} total={total} />
             </div>
 
             <div className="border-t border-border p-4">
               <Button size="xl" className="w-full" onClick={() => setSheetOpen(false)}>
-                {t("catalog.showProducts", { n: total })}
+                {plural(locale, total, t("catalog.showProducts", { n: total }))}
               </Button>
             </div>
           </SheetContent>
@@ -89,7 +91,8 @@ export function CatalogToolbar({
 
           <SelectContent>
             {SORT_KEYS.map((key) => (
-              <SelectItem key={key} value={key}>
+              // min-h-11: пункт 28 px → 44 px, у пальця на телефоні був шанс промахнутись.
+              <SelectItem key={key} value={key} className="min-h-11">
                 {t(`catalog.sortBy.${key}` as "catalog.sortBy.popular")}
               </SelectItem>
             ))}

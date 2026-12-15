@@ -13,16 +13,27 @@ import { resolveCatalogSlug } from "@/lib/catalog-path";
 import type { CategoryOut } from "@/lib/api/types";
 import { getT } from "@/i18n/dictionary";
 import { localePath, toApiLang, type Locale } from "@/i18n/config";
+import {
+  assertPageInRange,
+  breadcrumbJsonLd,
+  categoryPaths,
+  hreflangMap,
+  listingDescription,
+  pageFromParams,
+  withPage,
+} from "../catalog-seo";
 
 /** ISR: ADR-023 — TTL для fetch-кешу лістингу (сама сторінка динамічна через searchParams). */
 export const revalidate = 1800;
 
 export async function generateMetadata({
   params,
+  searchParams,
 }: {
   params: Promise<{ locale: Locale; slug: string[] }>;
+  searchParams: Promise<SearchParams>;
 }): Promise<Metadata> {
-  const { locale, slug } = await params;
+  const [{ locale, slug }, sp] = await Promise.all([params, searchParams]);
 
   // Не локаль у сегменті (боти стукають у шляхи з крапкою) → порожня мета, без запитів.
   const lang = toApiLang(locale);
@@ -31,11 +42,51 @@ export async function generateMetadata({
   const externalId = await resolveCatalogSlug(slug, lang);
   if (!externalId) return {};
 
-  const data = await api.getCatalog({ category: externalId, page_size: 1 }, lang);
+  const page = pageFromParams(sp);
+  const [data, paths] = await Promise.all([
+    api.getCatalog({ category: externalId, page_size: 1 }, lang),
+    categoryPaths(externalId),
+  ]);
+  const category = data.category;
+  if (!category) return {};
+
+  const t = getT(locale);
+
+  /**
+   * ⚠️ Назва БАТЬКА в title. Однакові назви живуть у різних гілках («Витяжки», «Кухонні
+   * мийки», «Кавоварки, кавомашини», «Аксесуари до техніки»), і пошуковик бачив кілька
+   * сторінок з однаковим title. Кореневі категорії батька не мають — їм не треба.
+   */
+  const parent = data.breadcrumbs.length >= 2 ? data.breadcrumbs[data.breadcrumbs.length - 2] : null;
+  const baseTitle = parent ? `${category.name} — ${parent.name}` : category.name;
+  const title = page > 1 ? `${baseTitle} — ${t("catalog.page")} ${page}` : baseTitle;
+
+  const description = listingDescription(locale, category.name, data) ?? undefined;
+
+  /**
+   * Канонікал — ШЛЯХ КАТЕГОРІЇ З ДЕРЕВА, а не те, що прийшло в URL: резолвер знаходить
+   * категорію і за самим останнім слагом (і за слагом іншої мови), тож різні URL вели
+   * на одну категорію й кожен називав канонічним себе. ?page=2+ — канонічна сама на себе
+   * (інша вибірка товарів); фільтри (?brand=…) — на чисту категорію.
+   */
+  const ownPath = paths[locale] ?? localePath(locale, `/catalog/${slug.join("/")}`);
+
+  // og:image — своя картинка категорії з адмінки, немає → фото першого товару видачі.
+  const image = category.image_url ?? data.items[0]?.main_image_url ?? null;
 
   return {
-    title: data.category?.name,
-    alternates: { canonical: localePath(locale, `/catalog/${slug.join("/")}`) },
+    title,
+    description,
+    alternates: {
+      canonical: withPage(ownPath, page),
+      languages: hreflangMap(paths, page),
+    },
+    openGraph: {
+      title: baseTitle,
+      description,
+      url: withPage(ownPath, page),
+      images: image ? [image] : undefined,
+    },
   };
 }
 
@@ -59,11 +110,19 @@ export default async function CatalogPage({
   const externalId = await resolveCatalogSlug(slug, lang);
   if (!externalId) notFound();
 
+  const page = pageFromParams(sp);
   const data = await api.getCatalog(parseCatalogParams(sp, externalId), lang);
   if (!data.category) notFound();
+  assertPageInRange(page, data);
 
   return (
     <div className="container-complex flex flex-col gap-5 py-6">
+      <script
+        type="application/ld+json"
+        // Рядок уже екранований у breadcrumbJsonLd (`<` → \u003c).
+        dangerouslySetInnerHTML={{ __html: breadcrumbJsonLd(locale, data.breadcrumbs) }}
+      />
+
       <Breadcrumbs
         locale={locale}
         items={data.breadcrumbs.map((c, i) => ({

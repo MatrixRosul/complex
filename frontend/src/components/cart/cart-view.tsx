@@ -161,10 +161,13 @@ export function CartView() {
                     {/* Кількість.
                         ⚠️ aria-label — словами, а не «+» / «−»: скрінрідер зачитував
                         «плюс», не кажучи ні до чого він, ні що це кількість товару. */}
+                    {/* pointer-coarse:size-11 — 44×44 під палець (аудит 05.10.2026); з мишею
+                        лишається компактний 28×28. Рядок flex-wrap, тож місця вистачає. */}
                     <div className="flex shrink-0 items-center rounded-md border border-input">
                       <Button
                         variant="ghost"
                         size="icon-sm"
+                        className="pointer-coarse:size-11"
                         aria-label={t("cart.decrease")}
                         disabled={item.qty <= 1}
                         onClick={() => setQty(item.id, item.qty - 1)}
@@ -180,6 +183,7 @@ export function CartView() {
                       <Button
                         variant="ghost"
                         size="icon-sm"
+                        className="pointer-coarse:size-11"
                         aria-label={t("cart.increase")}
                         onClick={() => setQty(item.id, item.qty + 1)}
                       >
@@ -190,6 +194,7 @@ export function CartView() {
                     <Button
                       variant="ghost"
                       size="icon-sm"
+                      className="pointer-coarse:size-11"
                       aria-label={t("cart.remove")}
                       onClick={() => remove(item.id)}
                     >
@@ -206,7 +211,7 @@ export function CartView() {
                   {/* Ціна з БД, не з localStorage. */}
                   <span
                     className={cn(
-                      "price text-price-lg",
+                      "price text-price-lg whitespace-nowrap",
                       item.old_price ? "text-price" : "text-price-regular",
                     )}
                   >
@@ -214,7 +219,7 @@ export function CartView() {
                   </span>
 
                   {item.qty > 1 && (
-                    <span className="text-xs text-muted-foreground tnum">
+                    <span className="text-xs whitespace-nowrap text-muted-foreground tnum">
                       {formatPrice(item.price, locale)} ₴ × {item.qty}
                     </span>
                   )}

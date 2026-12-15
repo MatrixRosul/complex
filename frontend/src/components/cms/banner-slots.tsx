@@ -19,13 +19,41 @@ import type { BannerOut } from "@/lib/api/types";
  * панелі каталогу, яка сама тримає рамку й заокруглення по зовнішніх краях. Власна
  * рамка банера домальовувала б другу лінію поруч із роздільником колонки.
  */
-export function PromoBanner({ banner, locale }: { banner: BannerOut; locale: Locale }) {
+/**
+ * `sizes` для промо-слоту = РЕАЛЬНА ширина слоту, поділена на кількість банерів у ряду.
+ *
+ * ⚠️ Раніше стояло фіксоване `22vw` (розраховане колись на вузьку колонку). Один банер
+ * займає всю праву зону — ~980 px на 1366, а браузер за `22vw` брав w_384 (файл 300 px) і
+ * розтягував утричі. Це LCP головної, тож мило було видно першим.
+ *
+ * Слот живе лише на lg+ (<CatalogSidebar> — `hidden lg:flex`): контейнер max 1440 мінус
+ * падинги 2×32 мінус список категорій 320 + рамки ≈ 100vw − 386 px (на ≥1440 — 1054 px).
+ */
+function promoSizes(count: number): string {
+  const n = Math.max(1, count);
+  return [
+    "(max-width: 1023px) 100vw",
+    `(min-width: 1440px) ${Math.ceil(1054 / n)}px`,
+    `calc((100vw - 386px) / ${n})`,
+  ].join(", ");
+}
+
+export function PromoBanner({
+  banner,
+  locale,
+  count = 1,
+}: {
+  banner: BannerOut;
+  locale: Locale;
+  /** Скільки банерів ділять ряд — від цього залежить ширина слоту. */
+  count?: number;
+}) {
   return (
     <BannerCard
       banner={banner}
       locale={locale}
       priority
-      sizes="(max-width: 1024px) 100vw, 22vw"
+      sizes={promoSizes(count)}
       className="group h-full min-h-[300px] w-full justify-end rounded-none border-0 p-4"
     >
       <h2 className="text-h3 banner-text">{banner.title}</h2>
@@ -52,7 +80,7 @@ export function PromoRow({ banners, locale }: { banners: BannerOut[]; locale: Lo
           key={banner.id}
           className={cn("min-w-0 flex-1", i > 0 && "border-l border-border")}
         >
-          <PromoBanner banner={banner} locale={locale} />
+          <PromoBanner banner={banner} locale={locale} count={banners.length} />
         </div>
       ))}
     </div>

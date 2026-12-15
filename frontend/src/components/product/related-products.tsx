@@ -65,7 +65,7 @@ export function RelatedProducts({
           <ProductCard
             key={p.id}
             product={p}
-            className="w-[calc(50%-0.375rem)] shrink-0 snap-start sm:w-56 lg:w-64"
+            className="w-[44%] shrink-0 snap-start sm:w-56 lg:w-64"
           />
         ))}
       </div>

@@ -136,7 +136,9 @@ export function SectionNav({
             setActive(item.id);
           }}
           className={cn(
-            "shrink-0 whitespace-nowrap rounded-md px-3 py-2 text-sm font-semibold transition-colors",
+            // min-h-11 до lg — зона натискання 44 px (аудит: було 36 px). На ПК лишається
+            // компактна висота: там курсор, а не палець.
+            "flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-md px-3 py-2 text-sm font-semibold transition-colors lg:min-h-0",
             activeId === item.id
               ? "bg-brand-subtle text-brand-subtle-foreground"
               : "text-muted-foreground hover:bg-muted hover:text-foreground",

@@ -31,6 +31,16 @@ import type {
  *
  * Сторінки імпортують ТІЛЬКИ `api` з lib/api — вони не знають, яка реалізація під ними.
  */
+/** Фільтри `GET /delivery/warehouses`. */
+export type WarehouseQuery = {
+  /** Branch | Postomat | DropOff — бекенд віддає не більше 500 точок, тож великі міста
+   *  (Київ: 7679) треба питати по типу, інакше поштомати витіснять відділення. */
+  category?: string;
+  /** Відсіяти точки, куди посилка з цим товаром фізично не влізе (габарити + вага). */
+  productId?: number;
+  limit?: number;
+};
+
 export interface ComplexApi {
   // ── Каталог ────────────────────────────────────────────────────────────
   getCategoryTree(lang: ApiLang): Promise<CategoryOut[]>;
@@ -80,7 +90,7 @@ export interface ComplexApi {
   /** Автокомпліт населеного пункту. Менше 2 символів — порожній список, без запиту. */
   searchCities(query: string): Promise<NPCityOut[]>;
   /** 🔴 Саме SettlementRef (`NPCityOut.ref`), а не CityRef — див. INTEGRATIONS §1.4. */
-  getWarehouses(settlementRef: string): Promise<NPWarehouseOut[]>;
+  getWarehouses(settlementRef: string, opts?: WarehouseQuery): Promise<NPWarehouseOut[]>;
   /** Завжди резолвиться (200): при збої НП — `{ok:false, reason}`, а не виняток. */
   quoteDelivery(payload: DeliveryQuoteRequest): Promise<DeliveryQuoteOut>;
 

@@ -33,10 +33,7 @@ export function ProductGallery({
 
   const total = images.length;
 
-  const go = useCallback(
-    (delta: number) => setActive((i) => (i + delta + total) % total),
-    [total],
-  );
+  const go = useCallback((delta: number) => setActive((i) => (i + delta + total) % total), [total]);
 
   // Esc закриває лайтбокс, стрілки гортають.
   useEffect(() => {
@@ -80,41 +77,38 @@ export function ProductGallery({
 
   return (
     <div className={cn("flex flex-col gap-3 lg:flex-row", className)}>
-      {/* ── Мініатюри: зліва на ПК, приховані на мобільному ─────────── */}
-      <div className="order-2 hidden shrink-0 flex-col gap-2 lg:order-1 lg:flex">
-        {images.slice(0, 6).map((img, i) => (
-          <button
-            key={img.id}
-            type="button"
-            onClick={() => setActive(i)}
-            aria-label={`${name} — ${i + 1}`}
-            aria-current={i === active}
-            className={cn(
-              "relative size-16 overflow-hidden rounded-md border bg-card transition-colors",
-              i === active
-                ? "border-transparent ring-2 ring-primary"
-                : "border-border hover:border-input",
-            )}
-          >
-            <Image
-              src={img.url}
-              alt=""
-              fill
-              sizes="64px"
-              className="object-contain p-1"
-            />
-          </button>
-        ))}
-        {total > 6 && (
-          <button
-            type="button"
-            onClick={() => setLightbox(true)}
-            className="flex size-16 items-center justify-center rounded-md border border-border bg-muted text-xs font-medium text-muted-foreground hover:border-input tnum"
-          >
-            +{total - 6}
-          </button>
-        )}
-      </div>
+      {/* ── Мініатюри: зліва на ПК, приховані на мобільному ───────────
+          Одне фото — стрічки немає: мініатюра-дублікат поруч із ним лише краде ширину. */}
+      {total > 1 && (
+        <div className="order-2 hidden shrink-0 flex-col gap-2 lg:order-1 lg:flex">
+          {images.slice(0, 6).map((img, i) => (
+            <button
+              key={img.id}
+              type="button"
+              onClick={() => setActive(i)}
+              aria-label={`${name} — ${i + 1}`}
+              aria-current={i === active}
+              className={cn(
+                "relative size-16 overflow-hidden rounded-md border bg-card transition-colors",
+                i === active
+                  ? "border-transparent ring-2 ring-primary"
+                  : "border-border hover:border-input",
+              )}
+            >
+              <Image src={img.url} alt="" fill sizes="64px" className="object-contain p-1" />
+            </button>
+          ))}
+          {total > 6 && (
+            <button
+              type="button"
+              onClick={() => setLightbox(true)}
+              className="flex size-16 items-center justify-center rounded-md border border-border bg-muted text-xs font-medium text-muted-foreground hover:border-input tnum"
+            >
+              +{total - 6}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* ── Головне фото ─────────────────────────────────────────────────
        *
@@ -127,10 +121,14 @@ export function ProductGallery({
        * ⚠️ Стеля саме у `vh`, а не в пікселях: на короткому екрані фото мусить стискатись
        * СИЛЬНІШЕ, інакше ціна знову їде вниз. Одиниця прив'язана до того, чого бракує.
        *
+       * ⚠️ Стеля діє ЛИШЕ до md. На планшеті 768 px вона давала фото ~330 px у білому квадраті
+       * посеред порожнечі (аудит 05.10.2026) — від md фото бере всю ширину контенту, а кнопку
+       * «Купити» нижче першого екрана страхує липка панель (BuyPanel, діє до lg).
+       *
        * Обмеження живе на ОБГОРТЦІ, а не на кнопці: лічильник «3/8» і крапки-індикатори
        * позиціонуються від неї, і при звуженні лише кнопки вони б відірвались від фото.
        */}
-      <div className="relative order-1 mx-auto w-full max-w-[32vh] flex-1 lg:order-2 lg:mx-0 lg:max-w-none">
+      <div className="relative order-1 mx-auto w-full max-w-[32vh] flex-1 md:max-w-none lg:order-2 lg:mx-0">
         <button
           type="button"
           onClick={() => setLightbox(true)}

@@ -31,7 +31,9 @@ export function HeaderActions() {
   const cartCount = useCartStore((s) => s.lines.length);
 
   return (
-    <div className="flex items-center gap-1">
+    // gap-0 до 400 px: три кнопки по 44 px і так стоять щільно, а 8 px зазорів — це саме
+    // ті пікселі, через які на 360/375 рядок шапки виходив за екран.
+    <div className="flex items-center gap-0 min-[400px]:gap-1">
       <IconLink
         href={localePath(locale, "/wishlist")}
         label={t("nav.wishlist")}
@@ -42,12 +44,16 @@ export function HeaderActions() {
           не існувало ЗОВСІМ, хоча ♡ і 🛒 поруч видимі завжди. Людина, що додала товари з
           картки, не бачила ні лічильника, ні входу в /compare: єдиний шлях — бургер-меню
           в два тапи. Порівняння — сценарій, заради якого в магазин техніки й заходять,
-          ховати його точку входу саме на мобільному не можна. */}
+          ховати його точку входу саме на мобільному не можна.
+          ⚠️ ВИНЯТОК — лише вужче 360 px (старі/компактні телефони, 320 px): там рядок
+          «бургер · лого · 3 іконки» фізично не влазить. Порівняння з лічильником є в
+          бургер-меню, а кошик і ♡ лишаються в шапці. На 360+ іконка видима, як і була. */}
       <IconLink
         href={localePath(locale, "/compare")}
         label={t("nav.compare")}
         count={hydrated ? compareCount : 0}
         icon={<Scale className="size-6" />}
+        className="hidden min-[360px]:inline-flex"
       />
       <IconLink
         href={localePath(locale, "/cart")}
@@ -87,7 +93,14 @@ function IconLink({
        */
       nativeButton={false}
       render={
-        <Link href={href} aria-label={count > 0 ? `${label} (${count})` : label}>
+        // prefetch={false}: шапка є на КОЖНІЙ сторінці, і ці три посилання тягли RSC-префетч
+        // /cart, /compare, /wishlist (до 4× кожне за сторінку). Сторінки динамічні й легкі —
+        // перехід без префетчу не відчутний, а запити на кожен показ шапки зникають.
+        <Link
+          href={href}
+          prefetch={false}
+          aria-label={count > 0 ? `${label} (${count})` : label}
+        >
           <span className="relative">
             {icon}
             {count > 0 && (

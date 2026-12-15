@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { localePath, type Locale } from "@/i18n/config";
+import cloudinaryLoader from "@/lib/cloudinary-loader";
 import type { BrandListItem } from "@/lib/api/types";
 
 /**
@@ -12,8 +13,12 @@ import type { BrandListItem } from "@/lib/api/types";
  * Зараз лого є у 10 брендів з 12; Sencor і Concept показуються типографікою — і це нормальний
  * стан, а не діра. Саме тому фолбек написаний, а не «домалюємо потім».
  *
- * ⚠️ У ТЕМНІЙ ТЕМІ лого інвертуються в білий (`dark:invert`). Майже всі марки тут — чорні
- * монохромні SVG: на темному фоні вони б просто зникли.
+ * ⚠️ У ТЕМНІЙ ТЕМІ лого лежать на СВІТЛІЙ ПЛАШЦІ, а не інвертуються. Раніше стояв
+ * `dark:invert`, розрахований на чорні монохромні марки, — але кольорові він перефарбовував:
+ * синій BOSCH ставав бірюзовим, бірюзовий SIEMENS — червоним. Плашка зберігає фірмовий колір.
+ *
+ * ⚠️ Лого йдуть через Cloudinary-завантажувач з шириною під слот (1x/2x), а не оригіналом:
+ * whirlpool важив 1680 px заради плитки ~170 px.
  *
  * ⚠️ Фільтр іде по SLUG (`?brand=bosch`), а не по назві: фасет `brand` на бекенді приймає
  * саме slug — `?brand=Bosch` мовчки дає 0 товарів.
@@ -63,7 +68,13 @@ export function BrandStrip({
              * З фіксованою шириною лого більше не впливає на розкладку взагалі, а `object-contain`
              * нарешті вписує його в бокс (110×32) — як і було задумано.
              */}
-            <div className="flex h-8 w-full items-center justify-center">
+            <div
+              className={
+                brand.logo_url
+                  ? "flex h-10 w-full items-center justify-center rounded-md px-2 py-1 dark:bg-white"
+                  : "flex h-10 w-full items-center justify-center"
+              }
+            >
               {brand.logo_url ? (
                 /*
                  * ⚠️ Звичайний <img>, а НЕ next/image — свідомо, з двох причин:
@@ -71,7 +82,8 @@ export function BrandStrip({
                  *      глобально заради 10 логотипів — погана угода);
                  *   2. SVG усередині <img> рендериться як статична картинка: скрипти в ньому
                  *      НЕ виконуються. Для файлів стороннього походження це саме те, що треба.
-                 * Оптимізувати тут нічого: логотипи важать 1–8 КБ.
+                 * Розмір усе одно ріже Cloudinary (див. src/srcSet нижче): лого в базі бувають і
+                 * растрові по 1680 px, а не лише SVG по 1–8 КБ.
                  *
                  * ⚠️ БЕЗ `loading="lazy"`, і це навмисно. Ліниве завантаження міряє відстань до
                  * ВЕРТИКАЛЬНОГО в'юпорта й не розуміє горизонтальної стрічки: лого правіше краю
@@ -81,9 +93,12 @@ export function BrandStrip({
                  */
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
-                  src={brand.logo_url}
+                  // Бокс лого ≤ ~190×32 px: 200 px покриває 1x, 400 px — ретину.
+                  // Не-Cloudinary URL завантажувач повертає як є.
+                  src={cloudinaryLoader({ src: brand.logo_url, width: 200 })}
+                  srcSet={`${cloudinaryLoader({ src: brand.logo_url, width: 200 })} 1x, ${cloudinaryLoader({ src: brand.logo_url, width: 400 })} 2x`}
                   alt={brand.name}
-                  className="size-full object-contain opacity-80 transition-opacity group-hover:opacity-100 dark:invert"
+                  className="size-full object-contain opacity-80 transition-opacity group-hover:opacity-100 dark:opacity-100"
                 />
               ) : (
                 <span className="text-base font-semibold tracking-tight text-foreground">

@@ -8,26 +8,34 @@ import { getT } from "@/i18n/dictionary";
 import { localePath, localeToApiLang, type Locale } from "@/i18n/config";
 import { formatPhone } from "@/lib/format";
 
+import { getInfoNav } from "./nav-links";
+
 export async function Footer({ locale }: { locale: Locale }) {
   const t = getT(locale);
   const lang = localeToApiLang[locale];
 
   // safe(): футер теж у layout — недоступний бекенд не має валити сторінку цілком.
-  const [categories, menuItems, contacts] = await Promise.all([
+  const [categories, nav, contacts] = await Promise.all([
     safe(api.getCategoryTree(lang), []),
-    safe(api.getMenuItems(lang), []),
+    getInfoNav(lang),
     safe(api.getContacts(lang), FALLBACK_CONTACTS(lang)),
   ]);
 
-  const infoItems = menuItems.filter((m) => m.block === "info");
-  const buyersItems = menuItems.filter((m) => m.block === "buyers");
+  // ⚠️ Колонку без жодного посилання НЕ рендеримо взагалі. Було: «Покупцям» стояла
+  //    заголовком над порожнечею, бо меню в CMS заведене лише для верхньої смуги.
+  const showInfo = nav.info.length > 0 || nav.hasNews;
+  const showBuyers = nav.buyers.length > 0;
 
   return (
     <footer className="mt-16 border-t border-border bg-muted/40">
       <div className="container-complex grid grid-cols-2 gap-8 py-10 lg:grid-cols-4">
-        {/* ── Каталог ─────────────────────────────────────────────── */}
+        {/* ── Каталог ─────────────────────────────────────────────────
+            Підписи колонок — <p>, а не <h2>/<h3>: це підписи навігації, а не розділи
+            контенту. Заголовки в шапці/меню/футері ламали структуру сторінки для
+            скрінрідера (h2…h3 ДО h1), тож у «хромі» сайту їх немає зовсім. Вигляд той самий,
+            а групу озвучує aria-label на <nav>. */}
         <nav aria-label={t("nav.catalog")}>
-          <h2 className="text-sm font-semibold text-foreground">{t("nav.catalog")}</h2>
+          <p className="text-sm font-semibold text-foreground">{t("nav.catalog")}</p>
           <ul className="mt-3 space-y-2">
             {categories.map((cat) => (
               <li key={cat.id}>
@@ -42,58 +50,71 @@ export async function Footer({ locale }: { locale: Locale }) {
           </ul>
         </nav>
 
-        {/* ── Інформація ──────────────────────────────────────────── */}
-        <nav aria-label={t("footer.info")}>
-          <h2 className="text-sm font-semibold text-foreground">{t("footer.info")}</h2>
-          <ul className="mt-3 space-y-2">
-            {infoItems.map((item) => (
-              <li key={item.id}>
-                <Link
-                  href={localePath(locale, item.url)}
-                  className="text-sm text-muted-foreground hover:text-foreground"
-                >
-                  {item.title}
-                </Link>
-              </li>
-            ))}
-            <li>
-              <Link
-                href={localePath(locale, "/news")}
-                className="text-sm text-muted-foreground hover:text-foreground"
-              >
-                {t("news.title")}
-              </Link>
-            </li>
-          </ul>
-        </nav>
+        {/* ── Інформація (лише якщо є що показати) ────────────────── */}
+        {showInfo && (
+          <nav aria-label={t("footer.info")}>
+            <p className="text-sm font-semibold text-foreground">{t("footer.info")}</p>
+            <ul className="mt-3 space-y-2">
+              {nav.info.map((item) => (
+                <li key={item.key}>
+                  <Link
+                    href={localePath(locale, item.url)}
+                    className="text-sm text-muted-foreground hover:text-foreground"
+                  >
+                    {item.title}
+                  </Link>
+                </li>
+              ))}
+              {nav.hasNews && (
+                <li>
+                  {/* prefetch={false}: футер видно на кожній сторінці, і кожна з них
+                      тягла RSC-префетч /news, хоча туди майже ніхто не ходить. */}
+                  <Link
+                    href={localePath(locale, "/news")}
+                    prefetch={false}
+                    className="text-sm text-muted-foreground hover:text-foreground"
+                  >
+                    {t("news.title")}
+                  </Link>
+                </li>
+              )}
+            </ul>
+          </nav>
+        )}
 
         {/* ── Покупцям ────────────────────────────────────────────── */}
-        <nav aria-label={t("footer.forBuyers")}>
-          <h2 className="text-sm font-semibold text-foreground">{t("footer.forBuyers")}</h2>
-          <ul className="mt-3 space-y-2">
-            {buyersItems.map((item) => (
-              <li key={item.id}>
-                <Link
-                  href={localePath(locale, item.url)}
-                  className="text-sm text-muted-foreground hover:text-foreground"
-                >
-                  {item.title}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </nav>
+        {showBuyers && (
+          <nav aria-label={t("footer.forBuyers")}>
+            <p className="text-sm font-semibold text-foreground">{t("footer.forBuyers")}</p>
+            <ul className="mt-3 space-y-2">
+              {nav.buyers.map((item) => (
+                <li key={item.key}>
+                  <Link
+                    href={localePath(locale, item.url)}
+                    className="text-sm text-muted-foreground hover:text-foreground"
+                  >
+                    {item.title}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        )}
 
-        {/* ── Контакти + час роботи ───────────────────────────────── */}
-        <section>
-          <h2 className="text-sm font-semibold text-foreground">{t("footer.contacts")}</h2>
+        {/* ── Контакти + час роботи ───────────────────────────────────
+            ⚠️ col-span-2 на мобільному: у половині гріда (163 px на 390) номер
+            «+380 95 091 52 22» з іконкою не влазив і рвався посередині — «…52 / 22».
+            Номер тепер не переноситься (whitespace-nowrap), тому колонці потрібна вся
+            ширина: інакше nowrap роздув би документ, як колись пошта (див. нижче). */}
+        <section className="col-span-2 lg:col-span-1">
+          <p className="text-sm font-semibold text-foreground">{t("footer.contacts")}</p>
 
           <ul className="mt-3 space-y-2">
             {contacts.phones.map((phone) => (
               <li key={phone}>
                 <a
                   href={`tel:${phone}`}
-                  className="flex items-center gap-2 text-sm text-muted-foreground tnum hover:text-foreground"
+                  className="flex items-center gap-2 whitespace-nowrap text-sm text-muted-foreground tnum hover:text-foreground"
                 >
                   <Phone aria-hidden className="size-4 shrink-0" />
                   {formatPhone(phone)}
@@ -121,14 +142,15 @@ export async function Footer({ locale }: { locale: Locale }) {
             </li>
           </ul>
 
-          <h3 className="mt-5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             {t("footer.workingHours")}
-          </h3>
+          </p>
           <dl className="mt-2 space-y-1">
             {contacts.working_hours.map((wh) => (
               <div key={wh.days} className="flex items-center gap-2 text-sm">
-                <dt className="text-muted-foreground">{wh.days}</dt>
-                <dd className="font-medium text-foreground tnum">{wh.time}</dd>
+                {/* nowrap: «ПН – ПТ» рвалось на «ПН –» / «ПТ». */}
+                <dt className="whitespace-nowrap text-muted-foreground">{wh.days}</dt>
+                <dd className="whitespace-nowrap font-medium text-foreground tnum">{wh.time}</dd>
               </div>
             ))}
           </dl>

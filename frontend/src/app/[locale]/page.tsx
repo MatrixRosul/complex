@@ -113,6 +113,14 @@ export default async function HomePage({
 
   return (
     <div className="container-complex flex flex-col gap-12 py-6">
+      {/* ⚠️ <h1> головної: його не було взагалі — сторінка починалась з h2 секцій.
+          Візуально прихований: перший екран — каталог і промо, окремий заголовок над ними
+          лише штовхав би їх униз. Текст — назва магазину й підпис з конфігу сайту
+          (той самий, що в <title>), без вигаданих слоганів. */}
+      <h1 className="sr-only">
+        {t("brand.name")} — {t("brand.tagline")}
+      </h1>
+
       {/* ── Каталог зліва + права зона (промо / підгрупи+реклама) ─────────
           Перший екран головної (референс denika.ua). Закрито → список + широкий промо;
           відкрито (ховер/кнопка) → список + підгрупи + вузька реклама. Логіку перемикання
@@ -179,7 +187,8 @@ export default async function HomePage({
           action={
             <Link
               href={localePath(locale, `/catalog/${section.slug}`)}
-              className="text-sm text-foreground hover:underline"
+              // nowrap: поруч із довгою назвою секції посилання ламалось на два рядки.
+              className="whitespace-nowrap text-sm text-foreground hover:underline"
             >
               {t("home.toCategory")}
             </Link>
@@ -202,7 +211,7 @@ export default async function HomePage({
             action={
               <Link
                 href={localePath(locale, href)}
-                className="text-sm text-foreground hover:underline"
+                className="whitespace-nowrap text-sm text-foreground hover:underline"
               >
                 {t("home.showAll")}
               </Link>

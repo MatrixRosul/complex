@@ -47,7 +47,7 @@ export function WishlistView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [missingIds.join(",")]);
 
-  if (!hydrated) return <ProductGridSkeleton count={4} />;
+  if (!hydrated) return <ProductGridSkeleton count={4} layout="wide" />;
 
   // Помилка API ≠ «список порожній» — це два різні екрани.
   if (error) return <ApiErrorState onRetry={() => window.location.reload()} />;
@@ -67,11 +67,12 @@ export function WishlistView() {
     );
   }
 
-  if (isLoading) return <ProductGridSkeleton count={ids.length} />;
+  if (isLoading) return <ProductGridSkeleton count={ids.length} layout="wide" />;
 
   return (
     <div className="flex flex-col gap-4">
-      <ProductGrid products={products} />
+      {/* `wide`: сайдбару фасетів тут немає — та сама ширина картки, що в каталозі. */}
+      <ProductGrid products={products} layout="wide" />
 
       <Button
         variant="ghost"

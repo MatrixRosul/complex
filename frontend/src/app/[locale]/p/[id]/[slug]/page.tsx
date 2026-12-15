@@ -10,12 +10,26 @@ import { ProductGallery } from "@/components/product/product-gallery";
 import { RelatedProducts } from "@/components/product/related-products";
 import { SectionNav, type SectionNavItem } from "@/components/product/section-nav";
 import { SpecsTable } from "@/components/product/specs-table";
+import { groupFilledSpecs } from "@/components/product/spec-values";
 import { TrackView } from "@/components/product/track-view";
 import { VariantSwitcher } from "@/components/product/variant-switcher";
 import { DeliveryCalculator } from "@/components/delivery/delivery-calculator";
 import { api } from "@/lib/api";
 import { getT } from "@/i18n/dictionary";
-import { localePath, localeToApiLang, type Locale } from "@/i18n/config";
+import {
+  localeHreflang,
+  localePath,
+  locales,
+  localeToApiLang,
+  type Locale,
+} from "@/i18n/config";
+
+import {
+  productJsonLd,
+  productMetaDescription,
+  productPath,
+  serializeJsonLd,
+} from "./product-seo";
 
 type Params = Promise<{ locale: Locale; id: string; slug: string }>;
 
@@ -23,19 +37,34 @@ type Params = Promise<{ locale: Locale; id: string; slug: string }>;
 export const revalidate = 1800;
 
 export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
-  const { locale, id, slug } = await params;
+  const { locale, id } = await params;
   const product = await api.getProduct(Number(id), localeToApiLang[locale]);
   if (!product) return {};
 
+  const description = productMetaDescription(product, locale);
+  /**
+   * ⚠️ Канонікал — по СПРАВЖНЬОМУ slug з API, а не по тому, що в URL. Раніше брався slug
+   * з адреси, і /p/343/zzz оголошував канонічним САМОГО СЕБЕ. Тепер чужий slug ще й
+   * редіректиться 308 (layout.tsx), а канонікал лишається правильним за будь-яких умов.
+   */
+  const canonical = productPath(locale, product);
+
   return {
     title: product.seo_title || product.name,
-    description: product.seo_description || product.short_description,
-    // Канонічний URL — по id + slug. Роут іде по id, slug декоративний,
-    // тому канонікал обов'язковий: інакше /p/5601/будь-що дасть дублі.
-    alternates: { canonical: localePath(locale, `/p/${id}/${slug}`) },
+    description,
+    alternates: {
+      canonical,
+      // hreflang саме цього товару в обох мовах (slug мовонезалежний — той самий у uk/ru).
+      languages: Object.fromEntries(
+        locales.map((l) => [localeHreflang[l], productPath(l, product)]),
+      ),
+    },
     openGraph: {
+      type: "website",
+      url: canonical,
       title: product.name,
-      description: product.short_description,
+      description,
+      locale: localeHreflang[locale].replace("-", "_"),
       images: product.main_image_url ? [product.main_image_url] : undefined,
     },
   };
@@ -109,9 +138,21 @@ export default async function ProductPage({ params }: { params: Params }) {
    * секції може бути довгим — він стоїть сам на рядку; пункт навігації мусить читатись
    * з одного погляду. Тому в словнику окремі короткі ключі, а <h2> лишаються повними.
    */
+  // Та сама перевірка, що всередині <SpecsTable>: рядки «Немає даних» не рахуються. Немає
+  // ні характеристик, ні опису — блоку немає, отже й пункту навігації на нього.
+  const hasSpecs = groupFilledSpecs(product.specs).length > 0;
+  const hasDescription = product.description.trim().length > 0;
+
   const sectionNavItems: SectionNavItem[] = [
     { id: "product-main", label: t("product.navMain") },
-    { id: "product-specs", label: t("product.navSpecs") },
+    ...(hasSpecs || hasDescription
+      ? [
+          {
+            id: "product-specs",
+            label: hasSpecs ? t("product.navSpecs") : t("product.navDescription"),
+          },
+        ]
+      : []),
     ...(crossSell.length > 0
       ? [{ id: "product-related", label: t("product.navRelated") }]
       : []),
@@ -129,6 +170,15 @@ export default async function ProductPage({ params }: { params: Params }) {
           Сама сторінка лишається серверною (RSC) — це найдорожча сторінка сайту для SEO,
           і робити її клієнтською заради одного запису було б безглуздо. */}
       <TrackView id={product.id} />
+
+      {/* JSON-LD: Product + BreadcrumbList. Лише реальні дані — див. product-seo.ts. */}
+      {productJsonLd(product, locale).map((data) => (
+        <script
+          key={data["@type"]}
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: serializeJsonLd(data) }}
+        />
+      ))}
 
       <div className="flex flex-col gap-2">
         <Link
@@ -236,9 +286,11 @@ export default async function ProductPage({ params }: { params: Params }) {
       </div>
 
       {/* ── «Характеристики | Опис» — жорсткий формат замовника ─────── */}
-      <div id="product-specs" className="scroll-mt-28 lg:scroll-mt-52">
-        <SpecsTable specs={product.specs} description={product.description} />
-      </div>
+      {(hasSpecs || hasDescription) && (
+        <div id="product-specs" className="scroll-mt-28 lg:scroll-mt-52">
+          <SpecsTable specs={product.specs} description={product.description} />
+        </div>
+      )}
 
       {crossSell.length > 0 && (
         <div id="product-related" className="scroll-mt-28 lg:scroll-mt-52">

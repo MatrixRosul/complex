@@ -46,7 +46,7 @@ export type AssistantEvent =
   | { type: "products"; items: AssistantProduct[] }
   | { type: "link"; url: string; label: string | null }
   | { type: "done" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; code: string | null };
 
 export type ChatInput = {
   message: string;
@@ -127,19 +127,72 @@ function parseEvent(raw: string): AssistantEvent | null {
     case "done":
       return { type: "done" };
     case "error":
-      return { type: "error", message: typeof d.message === "string" ? d.message : "" };
+      return {
+        type: "error",
+        message: typeof d.message === "string" ? d.message : "",
+        code: typeof d.code === "string" ? d.code : null,
+      };
     default:
       return null;
   }
 }
 
 /**
+ * Чому чат не відповів — від цього залежить, ЩО сказати людині.
+ *
+ * ⚠️ Раніше будь-який ApiError показувався як «Немає зв'язку з сервером. Перевірте
+ * інтернет». Коли бекенд віддавав 500, сайт звинувачував інтернет користувача у
+ * власній поломці. Тепер:
+ *   • `network`    — браузер сам каже, що офлайн (`navigator.onLine === false`);
+ *   • `rate_limit` — 429 від тротлінгу бекенда (20 запитів/хв);
+ *   • `server`     — 5xx, не-SSE відповідь, обірваний стрім, а також fetch, що впав
+ *                    при ОНЛАЙН-браузері: 500 без CORS-заголовків браузер теж віддає
+ *                    як «мережеву» помилку, тож чесніше вважати це нашою проблемою;
+ *   • `client`     — інші 4xx (наш запит не сподобався бекенду).
+ */
+export type ChatFailureKind = "network" | "rate_limit" | "server" | "client";
+
+export class AssistantChatError extends ApiError {
+  constructor(
+    readonly kind: ChatFailureKind,
+    status: number,
+    message: string,
+    body?: unknown,
+  ) {
+    super(status, message, body);
+    this.name = "AssistantChatError";
+  }
+}
+
+/** Офлайн лише тоді, коли браузер це ЯВНО знає; у решті випадків винні не користувач. */
+function transportFailureKind(): ChatFailureKind {
+  return typeof navigator !== "undefined" && navigator.onLine === false ? "network" : "server";
+}
+
+function statusFailureKind(status: number): ChatFailureKind {
+  if (status === 429) return "rate_limit";
+  if (status >= 400 && status < 500) return "client";
+  return "server";
+}
+
+/** Будь-яку помилку з `streamChat()` зводить до одного з видів вище. */
+export function chatFailureKind(cause: unknown): ChatFailureKind {
+  if (cause instanceof AssistantChatError) return cause.kind;
+  if (cause instanceof ApiError) {
+    return cause.status === 0 ? transportFailureKind() : statusFailureKind(cause.status);
+  }
+  // TypeError з reader.read() — стрім обірвався посередині.
+  return transportFailureKind();
+}
+
+/**
  * Стрімить відповідь асистента. Кожен `yield` — одна SSE-подія.
  *
- * Помилки транспорту (мережа впала / бекенд відповів не 2xx ще ДО початку стріму) —
- * через існуючий `ApiError`, як і решта `lib/api/*`. Помилки ВСЕРЕДИНІ стріму (бюджет
- * вичерпано, refusal, обрізана відповідь) бекенд шле подією `error` — це не виняток,
- * а звичайний елемент послідовності: чат-панель показує її як повідомлення асистента.
+ * Помилки транспорту (мережа впала / бекенд відповів не 2xx або не SSE ще ДО початку
+ * стріму, стрім обірвався посередині) — `AssistantChatError` із видом `kind`. Помилки
+ * ВСЕРЕДИНІ стріму (бюджет вичерпано, refusal, обрізана відповідь) бекенд шле подією
+ * `error` — це не виняток, а звичайний елемент послідовності: чат-панель показує її
+ * як повідомлення асистента.
  */
 export async function* streamChat(input: ChatInput): AsyncGenerator<AssistantEvent> {
   let res: Response;
@@ -154,7 +207,12 @@ export async function* streamChat(input: ChatInput): AsyncGenerator<AssistantEve
       }),
     });
   } catch (cause) {
-    throw new ApiError(0, "POST /assistant/chat → недоступний", cause);
+    throw new AssistantChatError(
+      transportFailureKind(),
+      0,
+      "POST /assistant/chat → недоступний",
+      cause,
+    );
   }
 
   if (!res.ok) {
@@ -164,15 +222,42 @@ export async function* streamChat(input: ChatInput): AsyncGenerator<AssistantEve
     } catch {
       payload = await res.text().catch(() => undefined);
     }
-    throw new ApiError(res.status, `POST /assistant/chat → ${res.status}`, payload);
+    throw new AssistantChatError(
+      statusFailureKind(res.status),
+      res.status,
+      `POST /assistant/chat → ${res.status}`,
+      payload,
+    );
+  }
+
+  // 200, але не SSE (HTML-сторінка проксі/хостингу, JSON замість стріму) — це зламаний
+  // бекенд, а не «порожня відповідь»: без цієї перевірки парсер мовчки нічого не знайшов
+  // би, і людина побачила б вічне «Друкує…».
+  const contentType = res.headers.get("content-type") ?? "";
+  if (!contentType.includes("text/event-stream")) {
+    throw new AssistantChatError(
+      "server",
+      res.status,
+      `POST /assistant/chat → не SSE (${contentType || "без content-type"})`,
+      undefined,
+    );
   }
 
   if (!res.body) {
-    throw new ApiError(0, "POST /assistant/chat → порожній потік відповіді", undefined);
+    throw new AssistantChatError("server", res.status, "POST /assistant/chat → порожній потік відповіді");
   }
 
-  for await (const raw of readSseFrames(res.body)) {
-    const event = parseEvent(raw);
-    if (event) yield event;
+  try {
+    for await (const raw of readSseFrames(res.body)) {
+      const event = parseEvent(raw);
+      if (event) yield event;
+    }
+  } catch (cause) {
+    throw new AssistantChatError(
+      transportFailureKind(),
+      0,
+      "POST /assistant/chat → стрім обірвався",
+      cause,
+    );
   }
 }

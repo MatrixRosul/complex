@@ -253,13 +253,15 @@ export function CompareTable({ products }: { products: ProductDetail[] }) {
                           href={localePath(locale, `/p/${p.id}/${p.slug}`)}
                           className="flex flex-col gap-2"
                         >
-                          <div className="relative mx-auto size-20">
+                          {/* 112 px бокс: фото товарів мають власні білі поля, і в боксі 80 px
+                              сама техніка займала ~40 px — порівнювати зовнішній вигляд було нічим. */}
+                          <div className="relative mx-auto size-28">
                             {p.main_image_url ? (
                               <Image
                                 src={p.main_image_url}
                                 alt={p.name}
                                 fill
-                                sizes="80px"
+                                sizes="112px"
                                 className="object-contain"
                               />
                             ) : (

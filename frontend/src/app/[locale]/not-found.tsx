@@ -1,32 +1,29 @@
-import Link from "next/link";
+import type { Metadata } from "next";
 
-import { buttonVariants } from "@/components/ui/button";
 import { getT } from "@/i18n/dictionary";
-import { defaultLocale, localePath } from "@/i18n/config";
-import { cn } from "@/lib/utils";
+import { defaultLocale, isLocale } from "@/i18n/config";
+
+import { NotFoundContent } from "./not-found-content";
 
 /**
- * 404 усередині локалі.
+ * 404 усередині локалі — і для `notFound()` зі сторінок (товар, категорія), і для
+ * будь-якого невідомого шляху (його ловить [locale]/[...rest]/page.tsx).
  *
- * ⚠️ not-found.tsx не отримує params (Next рендерить його поза сегментом),
- * тому мова тут — дефолтна. Для 404-сторінки це прийнятний компроміс:
- * альтернатива — тягнути локаль із заголовків, а ми домовились її туди не класти.
+ * ⚠️ Сам компонент not-found params не отримує, тому мова береться з I18nProvider у
+ * клієнтському NotFoundContent. А generateMetadata params ОТРИМУЄ (Next резолвить
+ * метадані not-found по сегменту), тож заголовок вкладки теж локалізований:
+ * «Сторінку не знайдено · Complex», а не дефолтний «Complex — …» головної.
+ * noindex Next дописує на 404 сам.
  */
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ locale: string }>;
+}): Promise<Metadata> {
+  const { locale } = await params;
+  return { title: getT(isLocale(locale) ? locale : defaultLocale)("common.notFound") };
+}
+
 export default function NotFound() {
-  const t = getT(defaultLocale);
-
-  return (
-    <div className="container-complex flex flex-col items-center gap-4 py-24 text-center">
-      <p className="text-display text-muted-foreground tnum">404</p>
-      <h1 className="text-h1 text-foreground">{t("common.notFound")}</h1>
-      <p className="text-sm text-muted-foreground">{t("common.notFoundHint")}</p>
-
-      <Link
-        href={localePath(defaultLocale)}
-        className={cn(buttonVariants({ size: "xl" }), "mt-4")}
-      >
-        {t("common.goHome")}
-      </Link>
-    </div>
-  );
+  return <NotFoundContent />;
 }

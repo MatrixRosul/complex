@@ -22,12 +22,20 @@ import localFont from "next/font/local";
  *
  * ⚠️ `cv05` з font-feature-settings прибрано: це фіча Inter (варіант «1» без засічки),
  * у Montserrat її немає — лишався б мертвий декларатив. Лишився `tnum`.
+ *
+ * ⚠️ КУРСИВ ПРИБРАНО (аудит 05.10.2026). `preload: true` у next/font діє на ВСІ файли
+ * сімейства, тож Montserrat-Italic (176 КБ) preload'ився на кожній сторінці поряд із
+ * прямим (163 КБ) — а в інтерфейсі курсиву немає ніде (grep `italic` по src — нуль).
+ * Єдине, де він може трапитись, — <em> у HTML описів/сторінок з CMS: там браузер
+ * синтезує нахил із прямого начертання. Ціна — трохи грубший курсив у рідкісному
+ * <em>, виграш — мінус 176 КБ на першому завантаженні. Файл лишився в app/fonts.
+ * Повертати його в `src` цього виклику — лише разом із `preload: false` для всього
+ * сімейства (окремого preload на один файл next/font не вміє), тобто ціною того, що
+ * й пряме начертання перестане preload'итись. Окремий localFont НЕ допоможе: це буде
+ * інше сімейство, і для <em> браузер однаково синтезуватиме нахил із цього.
  */
 export const montserrat = localFont({
-  src: [
-    { path: "./fonts/Montserrat.woff2", weight: "100 900", style: "normal" },
-    { path: "./fonts/Montserrat-Italic.woff2", weight: "100 900", style: "italic" },
-  ],
+  src: [{ path: "./fonts/Montserrat.woff2", weight: "100 900", style: "normal" }],
   variable: "--font-sans",
   display: "swap",
   preload: true,

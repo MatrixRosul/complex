@@ -53,7 +53,7 @@ export function CatalogResults({
         // інших плитках.
         className="sticky top-32 hidden h-fit max-h-[calc(100vh-9rem)] w-[280px] shrink-0 overflow-y-auto overflow-x-hidden rounded-lg border border-border bg-card py-4 pl-4 pr-3 lg:block"
       >
-        <FacetFilters facets={data.facets} priceRange={data.price_range} />
+        <FacetFilters facets={data.facets} priceRange={data.price_range} total={data.total} />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col gap-4">

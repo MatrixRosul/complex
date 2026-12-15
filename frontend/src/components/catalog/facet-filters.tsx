@@ -22,15 +22,21 @@ import { useCatalogParams } from "./use-catalog-params";
  *
  * ⚠️ Лічильник 0 → пункт disabled, але НЕ схований. Якщо ховати, список фасетів
  * скаче при кожному кліку, і людина втрачає орієнтир («а де був Bosch?»).
+ *
+ * ⚠️ Але ЦІЛУ ГРУПУ, яка нічого не звужує, ховаємо (див. isUseful): «Наявність: В наявності (24)»
+ * і «Стан: Новий (24)» стояли в кожній категорії й лише штовхали корисні фільтри вниз.
  */
 export function FacetFilters({
   facets,
   priceRange,
+  total,
   className,
   onApplied,
 }: {
   facets: FacetGroup[];
   priceRange: PriceRange;
+  /** Скільки товарів у видачі — щоб відрізнити фасет, що звужує, від того, що збігається з усім. */
+  total: number;
   className?: string;
   /** Викликається після зміни — мобільний Sheet себе закриває. */
   onApplied?: () => void;
@@ -38,6 +44,8 @@ export function FacetFilters({
   const t = useT();
   const { facets: selected, priceMin, priceMax, activeCount, setFacet, setPrice, resetAll } =
     useCatalogParams();
+
+  const visible = facets.filter((group) => isUseful(group, selected[group.code] ?? [], total));
 
   return (
     <div className={cn("flex flex-col gap-5", className)}>
@@ -64,7 +72,7 @@ export function FacetFilters({
         }}
       />
 
-      {facets.map((group, index) => (
+      {visible.map((group, index) => (
         <FacetBlock
           key={group.code}
           group={group}
@@ -79,6 +87,22 @@ export function FacetFilters({
       ))}
     </div>
   );
+}
+
+/**
+ * Чи має група сенс у цій видачі.
+ *
+ * Марна = жодне значення не обране І живе (count > 0) значення лише одне, яке покриває всю
+ * видачу: клік по ньому нічого не змінить. Одне значення, що покриває ЧАСТИНУ видачі (тумблер
+ * «No Frost» на 10 з 24), — корисне й лишається. Обране значення лишається завжди, інакше
+ * фільтр не було б чим зняти.
+ */
+function isUseful(group: FacetGroup, selected: string[], total: number): boolean {
+  if (selected.length > 0) return true;
+  const live = group.values.filter((v) => v.count > 0);
+  if (live.length === 0) return false;
+  if (live.length === 1) return live[0].count < total;
+  return true;
 }
 
 /** Ціна: двоповзунковий Range + два інпути «від»/«до», дебаунс 400 мс. */
@@ -122,7 +146,8 @@ function PriceFacet({
 
   return (
     <section className="border-b border-border pb-5">
-      <h3 className="text-sm font-semibold text-foreground">{t("catalog.price")}</h3>
+      {/* ⚠️ Не <h3>: підписи груп фільтрів ламали порядок заголовків (h1 → h3 без h2). */}
+      <p className="text-sm font-semibold text-foreground">{t("catalog.price")}</p>
 
       <Slider
         className="mt-4"
@@ -199,7 +224,8 @@ function PriceInput({
           if (e.key === "Enter") e.currentTarget.blur();
         }}
         // border-input (3:1), не border-border — це контрол.
-        className="h-8 w-full min-w-0 rounded-md border border-input bg-card px-2 text-sm text-foreground tnum focus-visible:border-ring focus-visible:outline-none"
+        // text-base (16 px) до md: iOS Safari зумить сторінку на фокусі поля з шрифтом < 16 px.
+        className="h-10 w-full min-w-0 rounded-md border border-input bg-card px-2 text-base text-foreground tnum focus-visible:border-ring focus-visible:outline-none md:h-8 md:text-sm"
       />
     </label>
   );
@@ -247,7 +273,7 @@ function FacetBlock({
   if (group.widget === "switch" && group.values.length === 1) {
     const only = group.values[0];
     return (
-      <section className="flex items-center justify-between gap-3 border-b border-border pb-5">
+      <section className="flex min-h-11 items-center justify-between gap-3 border-b border-border pb-5">
         <label
           htmlFor={`facet-${group.code}`}
           className="text-sm font-semibold text-foreground"
@@ -269,9 +295,9 @@ function FacetBlock({
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="flex w-full items-center justify-between gap-2 text-left"
+        className="flex min-h-11 w-full items-center justify-between gap-2 text-left"
       >
-        <h3 className="text-sm font-semibold text-foreground">{group.label}</h3>
+        <span className="text-sm font-semibold text-foreground">{group.label}</span>
         <ChevronDown
           aria-hidden
           className={cn(
@@ -282,15 +308,16 @@ function FacetBlock({
       </button>
 
       {open && (
-        <div className="mt-3 flex flex-col gap-2">
+        <div className="mt-2 flex flex-col">
           {needsSearch && (
             <input
               type="search"
+              // mb-1: поле пошуку не липне до першого рядка, у якого тепер власна висота 44 px.
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t("catalog.searchInFacet")}
               aria-label={`${group.label}: ${t("catalog.searchInFacet")}`}
-              className="h-8 rounded-md border border-input bg-card px-2 text-sm focus-visible:border-ring focus-visible:outline-none"
+              className="mb-1 h-10 rounded-md border border-input bg-card px-2 text-base focus-visible:border-ring focus-visible:outline-none md:h-8 md:text-sm"
             />
           )}
 
@@ -303,7 +330,8 @@ function FacetBlock({
               <label
                 key={value.value}
                 className={cn(
-                  "flex cursor-pointer items-center gap-2.5",
+                  // min-h-11 = 44 px: рядок і є зона дотику (раніше 20 px — висота тексту).
+                  "flex min-h-11 cursor-pointer items-center gap-2.5 py-1.5",
                   isEmpty && "cursor-not-allowed opacity-50",
                 )}
               >
