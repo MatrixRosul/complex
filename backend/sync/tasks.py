@@ -142,6 +142,7 @@ def sync_prices(
     dry_run: bool = False,
     started_by: int | None = None,
     trigger: str = SyncRun.Trigger.CRON,
+    approved_run_id: str | None = None,
 ) -> dict[str, object]:
     """Головна задача: повний прогін прайсу одного джерела."""
     source = (
@@ -155,6 +156,7 @@ def sync_prices(
         dry_run=dry_run,
         force=force,
         user_id=started_by,
+        approved_run_id=approved_run_id,
     )
     return {
         "run_id": str(run.id),
@@ -473,6 +475,45 @@ def rebuild_product_denorm(product_ids: list[int]) -> int:
 
 
 @shared_task(queue="default")
+def rebuild_dirty_products() -> int:
+    """Перебудувати всі товари, позначені `denorm_dirty` (змінився довідник, прогін прайсу).
+
+    ⚠️ ПО ОДНОМУ товару, а не пачкою. Пачка читає всі товари на початку, а пише — за десятки
+       секунд: правка, яку менеджер зберіг у цьому вікні, затерлась би старою проєкцією.
+    """
+    from catalog.services.cache import revalidate_products
+
+    seen: set[int] = set()
+    while True:
+        ids = list(
+            Product.objects.filter(denorm_dirty=True)
+            .exclude(pk__in=seen)
+            .order_by("pk")
+            .values_list("pk", flat=True)[:100]
+        )
+        if not ids:
+            return len(seen)
+        seen.update(ids)
+        for pk in ids:
+            try:
+                rebuild_denorm([pk], revalidate=False)
+            except Exception:  # один зіпсований товар не має зупинити решту
+                log.exception("Не вдалося перебудувати товар %s", pk)
+        revalidate_products(ids)
+
+
+@shared_task(queue="images")
+def download_images(image_ids: list[int], run_id: str | None = None) -> int:
+    """Завантажити фото прогону послідовно. Одне мертве посилання не зупиняє решту."""
+    for image_id in image_ids:
+        try:
+            download_product_image(image_id=image_id, run_id=run_id)
+        except Exception:
+            log.exception("Фото %s: неочікувана помилка", image_id)
+    return len(image_ids)
+
+
+@shared_task(queue="default")
 def heal_denorm(limit: int = 500) -> int:
     """Гарантія проти втраченої on_commit-задачі (ADR-011).
 
@@ -533,9 +574,13 @@ def remap_unmapped_products(external_id: str) -> int:
     if unmapped is None or target is None or target.pk == unmapped.pk:
         return 0
 
-    n = Product.objects.filter(category=unmapped, source_category_ext_id=external_id).update(
-        category=target, is_active=True, denorm_dirty=True, updated_at=timezone.now()
-    )
+    # 🔴 `is_deleted=False` — ORM-двійник умови в _REMAP_SQL, і забути його тут особливо
+    #    легко: та сама логіка живе у ДВОХ місцях (сирий SQL у проєкції офферів і цей
+    #    таск). Без нього товар, викинутий у корзину поки він сидів у «__unmapped__»,
+    #    спливе назад активним тієї миті, коли для нього з'явиться мапінг категорії.
+    n = Product.objects.filter(
+        category=unmapped, source_category_ext_id=external_id, is_deleted=False
+    ).update(category=target, is_active=True, denorm_dirty=True, updated_at=timezone.now())
     if n:
         log.info("remap_unmapped_products(%s): переїхало %s товарів", external_id, n)
     return n

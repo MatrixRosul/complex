@@ -163,7 +163,10 @@ def warehouses(
     """
     fits = None
     if product_id is not None:
-        product = get_object_or_404(Product.objects.select_related("category"), pk=product_id)
+        # Товар з корзини для сайту не існує — 404, а не розрахунок габаритів.
+        product = get_object_or_404(
+            Product.objects.select_related("category").filter(is_deleted=False), pk=product_id
+        )
         dims = effective_dims(product)
         # Вага одного МІСЦЯ (не всього замовлення): обмеження НП — на місце.
         fits = (dims.width_cm, dims.height_cm, dims.depth_cm, dims.weight_kg)
@@ -195,7 +198,7 @@ def quote_delivery(request, payload: QuoteIn) -> QuoteOut:
     products = {
         p.pk: p
         for p in Product.objects.select_related("category").filter(
-            pk__in=[pid for pid, _ in wanted]
+            pk__in=[pid for pid, _ in wanted], is_deleted=False
         )
     }
     items = [QuoteItem(product=products[pid], qty=q) for pid, q in wanted if pid in products]

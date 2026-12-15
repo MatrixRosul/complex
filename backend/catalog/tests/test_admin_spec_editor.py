@@ -27,7 +27,7 @@ from typing import Any
 
 import pytest
 from django import forms
-from django.contrib.admin.sites import site
+from django.contrib.admin.sites import AdminSite, site
 from django.contrib.auth import get_user_model
 from django.test import RequestFactory
 
@@ -335,3 +335,26 @@ def test_untouched_product_is_not_frozen_by_saving(product: Product, group: Attr
     _renumber_spec_order(product)
 
     assert list(product.attr_values.values_list("sort_order", flat=True)) == [0, 0]
+
+
+def test_undownloaded_photo_does_not_block_saving(product: Product) -> None:
+    """Фото з прайсу ще в черзі → картку однаково можна зберегти."""
+    from catalog.admin import ProductImageInline
+    from catalog.models import ProductImage
+
+    ProductImage.objects.create(product=product, source_url="https://x.ua/1.jpg")
+    formset_cls = ProductImageInline(Product, AdminSite()).get_formset(_request(), product)
+    prefix = formset_cls.get_default_prefix()
+    image = product.images.get()
+    data = {
+        f"{prefix}-TOTAL_FORMS": "1",
+        f"{prefix}-INITIAL_FORMS": "1",
+        f"{prefix}-0-id": str(image.pk),
+        f"{prefix}-0-product": str(product.pk),
+        f"{prefix}-0-position": str(image.position),
+    }
+    formset = formset_cls(data=data, instance=product)
+
+    assert formset.is_valid(), formset.errors
+    # Новий рядок без файла — усе ще помилка: порожнє фото руками не додати.
+    assert formset_cls.form().fields["file"].required

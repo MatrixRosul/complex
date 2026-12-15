@@ -39,3 +39,16 @@ def test_spoofed_forwarded_for_does_not_change_ident() -> None:
         for spoof in ("1.1.1.1", "2.2.2.2", "junk", None)
     }
     assert idents == {real}, f"підміна XFF дала різні ключі тротлу: {idents}"
+
+
+def test_chat_throttle_does_not_use_default_cache():
+    """У проді default-кеш — DatabaseCache, а ninja кличе throttle синхронно з async-view:
+    звернення до нього = SynchronousOnlyOperation і 500 на кожне повідомлення в чат."""
+    from django.core.cache import cache as default_cache
+    from django.core.cache.backends.locmem import LocMemCache
+
+    from assistant.api import CHAT_THROTTLE
+
+    for throttle in CHAT_THROTTLE:
+        assert throttle.cache is not default_cache
+        assert isinstance(throttle.cache, LocMemCache)

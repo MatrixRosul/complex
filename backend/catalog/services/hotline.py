@@ -33,10 +33,12 @@ def affected_categories(
 
 def affected_products(category: Category, *, include_descendants: bool = True) -> QuerySet[Product]:
     """Товари категорії (+ підкатегорій). Саме цей queryset показуємо в підтвердженні."""
+    # Викинуте в корзину не вмикаємо у фід — інакше масова дія «Hotline: увімкнути
+    # на гілці» тихо повернула б видалені товари в зовнішній прайс-агрегатор.
     if not include_descendants:
-        return Product.objects.filter(category_id=category.pk)
+        return Product.objects.filter(category_id=category.pk, is_deleted=False)
     cond = Q(category__path=category.path) | Q(category__path__startswith=f"{category.path}/")
-    return Product.objects.filter(cond)
+    return Product.objects.filter(cond, is_deleted=False)
 
 
 @transaction.atomic

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 
+from django.core.cache.backends.locmem import LocMemCache
 from django.http import HttpRequest, StreamingHttpResponse
 from ninja import Router
 from ninja.throttling import AnonRateThrottle, BaseThrottle
@@ -46,7 +47,20 @@ router = Router(tags=["assistant"])
 #: і місячний hard-cap у сервісі.)
 #: Анотація list[BaseThrottle] — не косметика: без неї mypy лається на інваріантність
 #: list[AnonRateThrottle] (як зараз у delivery/api.py:50).
-CHAT_THROTTLE: list[BaseThrottle] = [AnonRateThrottle("20/m")]
+class _ProcessLocalAnonThrottle(AnonRateThrottle):
+    """AnonRateThrottle, що тримає історію в пам'яті процесу, а не в default-кеші.
+
+    🔴 Ninja викликає throttle СИНХРОННО навіть для async-view. Поки кеш був Redis — байдуже,
+    але з 07.08.2026 у проді DatabaseCache (heroku.py), і `cache.get` з async-контексту
+    падає SynchronousOnlyOperation → 500 на КОЖНЕ повідомлення в чат. LocMemCache не
+    ходить у БД. Ліміт при цьому той самий: web — один dyno з --workers=1 (Procfile),
+    тобто один процес і один лічильник.
+    """
+
+    cache = LocMemCache("assistant-throttle", {})
+
+
+CHAT_THROTTLE: list[BaseThrottle] = [_ProcessLocalAnonThrottle("20/m")]
 
 
 def _client_ip(request: HttpRequest) -> str:

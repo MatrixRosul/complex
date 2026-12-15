@@ -48,7 +48,7 @@ from typing import Any, Final
 from django.core.cache import cache
 from django.db.models import QuerySet
 
-from catalog.enums import Condition
+from catalog.enums import Availability, Condition
 from catalog.models import Category, Product
 from catalog.services import cards, listing, tree
 from catalog.services.cache import COLLECTIONS_TTL, collections_key
@@ -95,6 +95,7 @@ def _base_qs() -> QuerySet[Product]:
         cards.product_list_qs()
         .filter(is_active=True, category__is_active=True)
         .exclude(main_image_url="")
+        .exclude(availability=Availability.OUT_OF_STOCK)
     )
 
 

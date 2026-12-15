@@ -87,8 +87,15 @@ def search_products(q: str, lang: str) -> QuerySet[Product]:
     vector_field = f"search_vector_{lang}"
     name_field = f"name_{lang}"
 
+    # ⚠️ ВИДАЛЕНІ ВІДСІЮЮТЬСЯ ТУТ, а не пізніше в product_base_qs, хоча той теж їх ріже.
+    #    Причина — гілка «FTS чи тригами» нижче: вона перемикається по `fts.exists()`, тобто
+    #    по НЕВІДФІЛЬТРОВАНОМУ набору. Один товар у корзині, що збігся з запитом, сказав би
+    #    «FTS щось знайшов», фолбек на тригами не спрацював би — і покупець отримав би
+    #    порожню видачу замість нечітких, але реальних збігів.
+    base = Product.objects.filter(is_deleted=False)
+
     # Схожість із НАЙСХОЖІШИМ СЛОВОМ назви (не з усім рядком — див. шапку модуля).
-    trigram = Product.objects.annotate(similarity=TrigramWordSimilarity(q, name_field)).filter(
+    trigram = base.annotate(similarity=TrigramWordSimilarity(q, name_field)).filter(
         similarity__gte=TRIGRAM_THRESHOLD
     )
 
@@ -115,7 +122,7 @@ def search_products(q: str, lang: str) -> QuerySet[Product]:
         # Запит зі самих спецсимволів («???») — FTS не з чого будувати, лишається тільки trigram.
         return trigram.order_by("-similarity", "-is_featured", "-id")
 
-    fts = Product.objects.annotate(rank=SearchRank(F(vector_field), query))
+    fts = base.annotate(rank=SearchRank(F(vector_field), query))
     if sku_rank is not None:
         # `| Q(sku__istartswith=q)` — щоб частковий артикул знаходився НАВІТЬ там, де
         # токенізація FTS його не врятувала (напр. sku зі слешем чи крапкою).

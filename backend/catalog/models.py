@@ -41,6 +41,7 @@ from __future__ import annotations
 import logging
 from typing import Any, ClassVar
 
+from django.conf import settings
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField
@@ -65,6 +66,7 @@ __all__ = [
     "Category",
     "Condition",
     "Country",
+    "DeletedProduct",
     "PriceHistory",
     "Product",
     "ProductAttributeValue",
@@ -559,6 +561,37 @@ class Product(SEOMixin, TimeStampedModel):
 
     # --- ТУМБЛЕРИ ---
     is_active = models.BooleanField("Активний", default=True, db_index=True)
+
+    # --- КОРЗИНА (soft-delete) ---
+    is_deleted = models.BooleanField("У корзині", default=False, db_index=True)
+    deleted_at = models.DateTimeField("Видалено", null=True, blank=True, editable=False)
+    deleted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="Видалив",
+        null=True,
+        blank=True,
+        editable=False,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    # ⚠️ ТРЕТІЙ СТАН, а не перевантаження is_active — і це не педантизм. Тут уже живуть двоє:
+    #     is_active     — рішення ЛЮДИНИ «сховати з вітрини», товар лишається в роботі;
+    #     is_incomplete — стан ДАНИХ, ним керує ВИКЛЮЧНО синк (див. коментар вище).
+    #   «Видалено в корзину» не є ні тим, ні тим: це рішення людини, але остаточне, і синк не
+    #   має права його скасувати. Втиснувши його в is_active, ми втратили б різницю між
+    #   «тимчасово сховано» і «викинуто», а синк вмикав би викинуте назад.
+    #
+    # 🔴 ЧОМУ SOFT, А НЕ HARD. Справжній DELETE тут не «видаляє товар», а знищує кілька
+    #   незалежних масивів даних через CASCADE: фото, характеристики (EAV), склад варіантів,
+    #   історію цін і знімки синку для відкату. Відновити це неможливо. Плюс воскресіння:
+    #   проєкція офферів створює товар по `ON CONFLICT (sku) DO NOTHING`, тож фізично видалений
+    #   товар, чий артикул лишився в прайсі, наступний прогін СТВОРИТЬ ЗАНОВО — порожнім, без
+    #   фото й ручних правок. Тобто «видалив» на практиці означало «обнулив».
+    #
+    # ⚠️ Видалене мусить бути невидимим І для синку в частині активації: `_COMPLETE_SQL` і
+    #   `_REMAP_SQL` вмикають `is_active = true` за станом даних. Без явного `AND NOT
+    #   p.is_deleted` вони підняли б товар із корзини на першому ж прогоні — той самий баг,
+    #   який тут уже ловили для «сховав руками» (див. is_incomplete).
     installment_available = models.BooleanField("Оплата частинами", default=False)
     installment_max_payments = models.PositiveSmallIntegerField(
         "Макс. платежів", null=True, blank=True
@@ -734,6 +767,22 @@ class Product(SEOMixin, TimeStampedModel):
             kwargs["update_fields"] = uf
 
         super().save(*args, **kwargs)
+
+
+class DeletedProduct(Product):
+    """«Корзина» — та сама таблиця товарів, показана з іншого боку.
+
+    PROXY, а не окрема модель: жодної своєї таблиці, жодного копіювання даних при видаленні
+    й відновленні. Потрібна вона рівно заради одного — окремого пункту меню зі своїм
+    queryset'ом (`is_deleted=True`) і своїм набором дій («Відновити», «Видалити назавжди»).
+    Робити це фільтром у списку товарів було б гірше: корзина мусить бути МІСЦЕМ, куди
+    заходять свідомо, а не станом фільтра, який легко забути зняти.
+    """
+
+    class Meta:
+        proxy = True
+        verbose_name = "Товар у корзині"
+        verbose_name_plural = "Корзина"
 
 
 # ---------------------------------------------------------------------------

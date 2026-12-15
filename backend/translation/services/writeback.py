@@ -25,6 +25,7 @@ import logging
 
 from django.db import transaction
 
+from catalog.services.denorm import schedule_dirty_rebuild
 from translation.models import TranslationEntry, TranslationStatus
 
 logger = logging.getLogger(__name__)
@@ -66,7 +67,14 @@ def write_back_to_model(entry_pk: int) -> bool:
         return False
 
     setattr(obj, attr, entry.published_text)
-    obj.save(update_fields=[attr])
+    fields = [attr]
+    if hasattr(obj, "denorm_dirty"):  # товар: пошуковий індекс і кеш його сторінки на сайті
+        obj.denorm_dirty = True
+        fields.append("denorm_dirty")
+    obj.save(update_fields=fields)
+    if len(fields) > 1:
+        # Без цього схвалений переклад чекав би на TTL кешу — ті самі 1–3 години.
+        schedule_dirty_rebuild()
     logger.info("TRANSLATION write-back: %s.%s ← запис %s", type(obj).__name__, attr, entry_pk)
     return True
 

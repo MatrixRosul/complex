@@ -31,6 +31,7 @@ from typing import Any, Final
 from django.db import connection
 from django.db.models import Max, Min, Q, QuerySet
 
+from catalog.enums import Availability
 from catalog.models import Category, Product
 from catalog.services.facets import tokens_for
 
@@ -98,7 +99,16 @@ def product_base_qs(filters: CatalogFilters) -> QuerySet[Product]:
     Ціна й токени накладаються окремо, бо для drop-self їх треба вміти вимикати поодинці.
     """
     qs = filters.search_qs if filters.search_qs is not None else Product.objects.all()
-    qs = qs.filter(is_active=True, category__is_active=True)
+    # ⚠️ `is_deleted` — ОКРЕМА вісь від `is_active`, а не його різновид: перше означає
+    #    «викинуто в корзину назавжди», друге — «тимчасово сховано руками». Обидва мусять
+    #    бути в цьому WHERE, інакше товар з корзини повернеться у видачу й у лічильники фасетів.
+    qs = qs.filter(is_active=True, is_deleted=False, category__is_active=True)
+
+    # Товар, якого немає в наявності, у каталозі не показуємо: вибув з прайсу — зник з вітрини.
+    # Сторінка за прямим посиланням лишається («Немає в наявності») — на неї ведуть закладки й
+    # Google, і товар повернеться в каталог сам, щойно знову з'явиться в прайсі.
+    if Availability.OUT_OF_STOCK not in filters.selected.get("avail", []):
+        qs = qs.exclude(availability=Availability.OUT_OF_STOCK)
 
     if filters.category is not None:
         qs = qs.filter(category_scope(filters.category))

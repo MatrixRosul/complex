@@ -504,6 +504,9 @@ HOTLINE_FIRM_ID = env("HOTLINE_FIRM_ID", default="")
 NEXT_REVALIDATE_URL = env("NEXT_REVALIDATE_URL", default="")
 NEXT_REVALIDATE_SECRET = env("NEXT_REVALIDATE_SECRET", default="")
 
+# Довгі задачі у фоновому потоці web-процесу (core/background.py). Тільки там, де немає воркера.
+BACKGROUND_THREADS = False
+
 # Алерти / dead-man's switch
 TELEGRAM_BOT_TOKEN = env("TELEGRAM_BOT_TOKEN", default="")
 TELEGRAM_CHAT_ID = env("TELEGRAM_CHAT_ID", default="")
@@ -537,6 +540,9 @@ def _admin_navigation() -> list[dict]:
                 _nav("Категорії", "catalog_category", "category"),
                 _nav("Бренди", "catalog_brand", "local_offer"),
                 _nav("Країни", "catalog_country", "public"),
+                # Корзина — окремим пунктом, а не фільтром у «Товарах»: у списку товарів
+                # видалених не видно взагалі, тож зайти сюди можна лише свідомо.
+                _nav("Корзина", "catalog_deletedproduct", "delete"),
             ],
         },
         {

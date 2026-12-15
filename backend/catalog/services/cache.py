@@ -21,11 +21,14 @@
 from __future__ import annotations
 
 import logging
+import threading
+from collections.abc import Sequence
 from typing import Final
 
 import requests
 from django.conf import settings
 from django.core.cache import cache
+from django.db import transaction
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +43,8 @@ __all__ = [
     "invalidate_catalog_cache",
     "invalidate_collections_cache",
     "revalidate_frontend",
+    "revalidate_products",
+    "schedule_revalidate",
     "tree_key",
 ]
 
@@ -77,9 +82,16 @@ DEFAULT_REVALIDATE_TAGS: Final[list[str]] = [
     "categories:ru",
     "banners:uk",
     "banners:ru",
-    "collections:uk",
-    "collections:ru",
+    # Назва бренду чи характеристики стоїть і в лістингу, і в картці товару.
+    "catalog:uk",
+    "catalog:ru",
+    "products:uk",
+    "products:ru",
 ]
+
+#: До скількох товарів скидаємо поштучно (`product:{id}:{lang}`). Більше — одним тегом на всі
+#: картки: сотні тегів в одному запиті не дешевші, а після синку змінився й так увесь каталог.
+MAX_PRODUCT_TAGS: Final[int] = 20
 
 
 def tree_key(lang: str) -> str:
@@ -126,7 +138,52 @@ def invalidate_catalog_cache() -> None:
         # Кеш недоступний — це не привід валити збереження в адмінці. TTL добере своє.
         log.warning("Не вдалося інвалідувати кеш каталогу", exc_info=True)
 
-    revalidate_frontend()
+    schedule_revalidate(DEFAULT_REVALIDATE_TAGS)
+
+
+_pending = threading.local()
+
+
+def schedule_revalidate(tags: Sequence[str]) -> None:
+    """Скинути теги Next ПІСЛЯ коміту, одним запитом на транзакцію.
+
+    🔴 ПІСЛЯ коміту — обов'язково. Адмінка зберігає форму в транзакції: скинувши кеш усередині
+       неї, ми дозволяємо Next перечитати API ДО коміту і закешувати СТАРІ дані ще на пів години.
+
+    Один запит — бо збереження характеристики з двадцятьма варіантами стріляє двадцять одним
+    сигналом, а кожен POST — це до 3 с очікування людини в адмінці.
+    """
+    if not getattr(settings, "NEXT_REVALIDATE_URL", ""):
+        return
+    if not hasattr(_pending, "tags"):
+        _pending.tags = {}
+    _pending.tags.update(dict.fromkeys(tags))  # dict, а не set: зберігаємо порядок
+    transaction.on_commit(_flush_revalidate)
+
+
+def _flush_revalidate() -> None:
+    tags = list(getattr(_pending, "tags", {}))
+    _pending.tags = {}
+    if tags:
+        revalidate_frontend(tags)
+
+
+def revalidate_products(product_ids: Sequence[int]) -> None:
+    """Змінились товари → їхні картки, лістинги й головна мають оновитись одразу.
+
+    🔴 САМЕ ЦЬОГО БРАКУВАЛО. Збереження товару скидало лише добірки головної, а картка
+       чекала на TTL: 30 хв кешу сторінки + 30 хв кешу даних, і кожен шар спершу ще раз
+       віддає старе. На сайті з малим трафіком переклад доїжджав 1–3 години.
+    """
+    if not product_ids:
+        return
+    langs = ("uk", "ru")
+    tags = [f"catalog:{lang}" for lang in langs]
+    if len(product_ids) <= MAX_PRODUCT_TAGS:
+        tags += [f"product:{pid}:{lang}" for pid in product_ids for lang in langs]
+    else:
+        tags += [f"products:{lang}" for lang in langs]
+    schedule_revalidate(tags)
 
 
 def revalidate_frontend(tags: list[str] | None = None) -> None:
@@ -177,4 +234,5 @@ def invalidate_collections_cache() -> None:
     except Exception:
         log.warning("Не вдалося інвалідувати кеш добірок", exc_info=True)
 
-    revalidate_frontend(["collections:uk", "collections:ru"])
+    # Добірки головної фронт тримає під тегом `catalog:{lang}`.
+    schedule_revalidate(["catalog:uk", "catalog:ru"])

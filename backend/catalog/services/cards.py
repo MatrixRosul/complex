@@ -33,6 +33,7 @@ __all__ = [
     "compare_products",
     "grouped_specs",
     "list_item",
+    "live_products",
     "product_detail_qs",
     "product_list_qs",
     "related_products",
@@ -43,6 +44,18 @@ __all__ = [
 # ---------------------------------------------------------------------------
 # QuerySet-и без N+1
 # ---------------------------------------------------------------------------
+def live_products() -> QuerySet[Product]:
+    """Товари, які взагалі існують для покупця, — тобто не викинуті в корзину.
+
+    ⚠️ Це НЕ те саме, що `is_active`. `is_active=False` — «тимчасово сховано руками», товар
+       лишається в роботі й може бути перекресленим варіантом у перемикачі. `is_deleted=True`
+       — «викинуто», такого товару для сайту не існує взагалі. Тому фільтр стоїть окремо і
+       НИЖЧЕ за всі інші: там, де ми свідомо показуємо неактивні (перемикач варіантів,
+       свотчі), видалені все одно не мають прориватись.
+    """
+    return Product.objects.filter(is_deleted=False)
+
+
 def product_list_qs() -> QuerySet[Product]:
     """Для сітки: бренд + свотчі кольорів (DESIGN_SYSTEM §1).
 
@@ -55,8 +68,22 @@ def product_list_qs() -> QuerySet[Product]:
        Тут `items` вистачає без `__product`: свотчу потрібен лише `item.product_id` (FK-колонка,
        вона вже в рядку) і `swatch_hex`.
     """
-    return Product.objects.select_related("brand").prefetch_related(
-        "variant_memberships__group__items",
+    # ⚠️ ФІЛЬТР ВИДАЛЕНИХ — У САМОМУ PREFETCH, а не в swatches(). Свотчі читають лише
+    #    `item.product_id` (FK-колонка вже в рядку) і НЕ мають `__product` у prefetch — саме
+    #    цим тут економиться запит на товар. Перевіряти `item.product.is_deleted` у Python
+    #    означало б повернути той самий N+1, який цей prefetch і прибирає; JOIN усередині
+    #    prefetch-запиту коштує нуль додаткових звернень.
+    from catalog.models import VariantItem
+
+    return (
+        live_products()
+        .select_related("brand")
+        .prefetch_related(
+            Prefetch(
+                "variant_memberships__group__items",
+                queryset=VariantItem.objects.filter(product__is_deleted=False),
+            ),
+        )
     )
 
 
@@ -71,11 +98,15 @@ def product_detail_qs() -> QuerySet[Product]:
        моделі перекресленими, а не ховає їх). Без `__product` перемикач на 5 діагоналей = 5
        зайвих запитів на одну картку.
     """
-    return Product.objects.select_related("brand", "country", "category").prefetch_related(
-        Prefetch("images", queryset=_gallery_qs()),
-        "variant_memberships__group__axis_attribute",
-        "variant_memberships__group__items__product",
-        "related_memberships__group",
+    return (
+        live_products()
+        .select_related("brand", "country", "category")
+        .prefetch_related(
+            Prefetch("images", queryset=_gallery_qs()),
+            "variant_memberships__group__axis_attribute",
+            "variant_memberships__group__items__product",
+            "related_memberships__group",
+        )
     )
 
 
@@ -95,7 +126,7 @@ def spec_display(row: dict[str, Any]) -> str:
     return f"{value} {unit}".strip() if unit else value
 
 
-def grouped_specs(product: Product, lang: str) -> list[dict[str, Any]]:
+def grouped_specs(product: Product, lang: str, *, flag: str = "card") -> list[dict[str, Any]]:
     """specs_json → [{group, group_sort, rows: [{code, name, value, unit, display, vn}]}].
 
     Групування робить БЕКЕНД, а не фронт: порядок груп (`gs`) і порядок усередині групи (`s`)
@@ -104,6 +135,8 @@ def grouped_specs(product: Product, lang: str) -> list[dict[str, Any]]:
     ⚠️ `s` — це ПОЗИЦІЯ рядка в групі (0,1,2…), яку вже порахував `sync.services.rebuild_denorm`
        по ключу (group.sort_order → pav.sort_order → attribute.sort_order). Тобто рішення про
        порядок приймається рівно в одному місці; тут ми його ТІЛЬКИ зберігаємо.
+
+    `flag` — яку галочку довідника поважати: "card" («У картці») чи "cmp" («У порівнянні»).
     """
     specs = tr(product, "specs_json", lang) or []
     if not isinstance(specs, list):
@@ -112,7 +145,8 @@ def grouped_specs(product: Product, lang: str) -> list[dict[str, Any]]:
     buckets: dict[str, dict[str, Any]] = {}
 
     for index, row in enumerate(specs):
-        if not isinstance(row, dict):
+        # Немає прапорця → картку ще не перебудовано після його появи: показуємо, як раніше.
+        if not isinstance(row, dict) or not row.get(flag, True):
             continue
         group_name = str(row.get("g") or "")
         bucket = buckets.setdefault(
@@ -175,6 +209,10 @@ def variant_groups(product: Product, lang: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
 
         for item in sorted(group.items.all(), key=lambda i: (i.sort_order, i.id)):
+            # ⚠️ Неактивні лишаємо (перекреслені), ВИДАЛЕНІ — ні. Перекреслений варіант каже
+            #    «модель існує, зараз недоступна»; варіант, викинутий у корзину, вів би на 404.
+            if item.product.is_deleted:
+                continue
             items.append(
                 {
                     "product_id": item.product_id,
@@ -211,7 +249,9 @@ def related_products(product: Product, lang: str) -> list[Product]:
         return []
 
     items = (
-        RelatedGroupItem.objects.filter(group_id__in=group_ids, product__is_active=True)
+        RelatedGroupItem.objects.filter(
+            group_id__in=group_ids, product__is_active=True, product__is_deleted=False
+        )
         .exclude(product_id=product.pk)
         .select_related("product__brand")
         .order_by("group__sort_order", "sort_order", "id")
@@ -406,7 +446,7 @@ def compare_products(ids: list[int], lang: str) -> dict[str, Any]:
     values: dict[str, dict[int, str]] = {}
 
     for product in products:
-        for group in grouped_specs(product, lang):
+        for group in grouped_specs(product, lang, flag="cmp"):
             for row in group["rows"]:
                 code = row["code"]
                 if not code:

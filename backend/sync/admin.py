@@ -50,7 +50,9 @@ from unfold.admin import ModelAdmin, TabularInline
 from unfold.contrib.filters.admin import ChoicesDropdownFilter, RangeDateTimeFilter
 from unfold.decorators import action, display
 from unfold.enums import ActionVariant
+from unfold.forms import BaseDialogForm
 
+from core.background import dispatch
 from sync.management.commands.data_issues import CSV_ENCODING, write_issues_csv
 from sync.models import (
     DataIssue,
@@ -93,6 +95,14 @@ ISSUE_LABELS: dict[str, str] = {
     DataIssue.Kind.MISSING_CATEGORY: "danger",
     DataIssue.Kind.UNKNOWN_CATEGORY: "info",
     DataIssue.Kind.SPEC_NOT_FOUND: "default",
+}
+
+#: Коди запобіжників (sync.services.build_guard_report) людською мовою.
+GUARD_LABELS: dict[str, str] = {
+    "guard_min_rows": "У прайсі значно менше рядків, ніж товарів у нас, — схоже, він обрізаний.",
+    "guard_max_deactivate": "Забагато товарів зникло з прайсу або має нульову кількість.",
+    "guard_median_price": "Ціни масово змінились — перевірте колонку «Ціна» і валюту.",
+    "guard_qty_zeroed": "Колонка «К-сть» масово обнулилась — можливо, з'їхала.",
 }
 
 #: Людські підписи до лічильників зі `SyncRun.stats` (JSON). Порядок = порядок у картці.
@@ -305,6 +315,9 @@ class SyncLogEntryInline(TabularInline):
     can_delete = False
     verbose_name = "Запис журналу"
     verbose_name_plural = "Журнал прогону — тільки попередження і помилки"
+    #: 🔴 БЕЗ СТОРІНОК КАРТКА НЕ ВІДКРИВАЛАСЬ: реальний прогін пише ~1500 попереджень, це 6 МБ
+    #:    HTML і 31 с рендеру — а Heroku обриває запит на тридцятій.
+    per_page = 25
 
     fields = ("level", "action", "sheet", "row_number", "sku", "message")
     readonly_fields = fields
@@ -354,7 +367,8 @@ class SyncRunAdmin(ReadOnlyAdmin):
     inlines = (SyncLogEntryInline,)
 
     # 🔵 Кнопка з ТЗ: «Оновити з Google Sheets зараз» — у шапці списку прогонів.
-    actions_list = ("sync_now",)
+    actions_list = ("sync_now", "sync_preview")
+    actions_detail = ("apply_aborted",)
     actions = ("rollback_run",)
 
     fieldsets = (
@@ -385,7 +399,7 @@ class SyncRunAdmin(ReadOnlyAdmin):
                     "це НЕ помилка синку, а чернетка в прайсі: товар створено, але схований, "
                     "поки рядок не допишуть. Список таких рядків — «Проблеми в даних»."
                 ),
-                "fields": ("summary_view", "issues_view"),
+                "fields": ("guard_view", "summary_view", "issues_view"),
             },
         ),
         (
@@ -413,6 +427,7 @@ class SyncRunAdmin(ReadOnlyAdmin):
         return (
             *super().get_readonly_fields(request, obj),
             "duration_display",
+            "guard_view",
             "summary_view",
             "issues_view",
             "guard_report_view",
@@ -468,8 +483,51 @@ class SyncRunAdmin(ReadOnlyAdmin):
         url = reverse("admin:sync_dataissue_changelist")
         return format_html('<a href="{}?run__id__exact={}"><b>{}</b></a>', url, obj.pk, total)
 
+    @display(description="Запобіжник")
+    def guard_view(self, obj: SyncRun) -> SafeString | str:
+        """Чому прогін зупинено і КОГО він зняв би з продажу — поіменно, а не відсотком."""
+        report = obj.guard_report or {}
+        triggered = report.get("triggered") or []
+        if not triggered:
+            return "Не спрацював: зміни в межах норми."
+
+        reasons = format_html_join(
+            "", "<li>{}</li>", ((GUARD_LABELS.get(code, code),) for code in triggered)
+        )
+        if obj.status == SyncRun.Status.ABORTED:
+            head = format_html(
+                '<b style="color:#dc2626">{}</b>', "Прогін зупинено, на сайті нічого не змінено."
+            )
+        else:
+            head = format_html("<b>{}</b>", "Запобіжник спрацював, але зміни застосовано.")
+
+        gone = report.get("gone")
+        if gone is None:
+            return format_html("{}<ul>{}</ul>", head, reasons)
+        return format_html(
+            "{}<ul>{}</ul>"
+            "<p>Зникло з прайсу: <b>{}</b>, з них зараз на сайті: <b>{}</b>. Вони стануть "
+            "«Немає в наявності» і зникнуть з каталогу. Самі картки, описи, фото й "
+            "характеристики НЕ видаляються: повернеться рядок у прайс — повернеться і товар.</p>"
+            "<details><summary>Показати список</summary>"
+            '<table style="border-collapse:collapse">{}</table></details>',
+            head,
+            reasons,
+            gone,
+            report.get("gone_visible", 0),
+            format_html_join(
+                "",
+                '<tr><td style="padding:2px 12px 2px 0">{}</td>'
+                '<td style="padding:2px 12px 2px 0">{}</td><td>{}</td></tr>',
+                (
+                    (sku, name, "на сайті" if active else "схований")
+                    for sku, name, active in report.get("gone_items", [])
+                ),
+            ),
+        )
+
     @display(description="Підсумок прогону")
-    def summary_view(self, obj: SyncRun) -> SafeString:
+    def summary_view(self, obj: SyncRun) -> SafeString | str:
         """
         Людські підписи замість сирого JSON: «Сховано як неповні: 247».
 
@@ -480,10 +538,7 @@ class SyncRunAdmin(ReadOnlyAdmin):
             (label, obj.stats[key]) for key, label in STATS_LABELS if obj.stats.get(key) is not None
         ]
         if not rows:
-            return format_html(
-                '<span style="opacity:.6">Лічильників немає: прогін старого формату '
-                "або не дійшов до запису.</span>"
-            )
+            return "Лічильників немає: прогін старого формату або не дійшов до запису."
         return format_html(
             '<table style="border-collapse:collapse">{}</table>',
             format_html_join(
@@ -495,11 +550,11 @@ class SyncRunAdmin(ReadOnlyAdmin):
         )
 
     @display(description="Проблеми в даних (для замовника)")
-    def issues_view(self, obj: SyncRun) -> SafeString:
+    def issues_view(self, obj: SyncRun) -> SafeString | str:
         """Розбивка проблем по типах + посилання одразу у відфільтрований звіт."""
         counts = obj.stats.get("issues") or {}
         if not sum(counts.values()):
-            return format_html("Проблем у даних не знайдено. 🎉")
+            return "Проблем у даних не знайдено. 🎉"
         url = reverse("admin:sync_dataissue_changelist")
         rows = [
             (
@@ -559,8 +614,58 @@ class SyncRunAdmin(ReadOnlyAdmin):
     )
     def sync_now(self, request: HttpRequest) -> HttpResponse:
         """Кнопка з ТЗ. Прогін заводить сама задача — тут лише запуск (див. шапку модуля)."""
+        return self._start_sync(request)
+
+    @action(
+        description="Перевірити без змін",
+        url_path="sync-preview",
+        icon="preview",
+    )
+    def sync_preview(self, request: HttpRequest) -> HttpResponse:
+        """Пробний прогін: той самий звіт і проблеми в даних, але каталог не змінюється."""
+        return self._start_sync(request, dry_run=True)
+
+    def has_apply_permission(self, request: HttpRequest, object_id=None) -> bool:
+        """Кнопка «Застосувати» — лише на зупиненому запобіжником прогоні прайсу."""
+        if not request.user.has_perm("sync.change_syncrun"):
+            return False
+        if object_id is None:
+            return True
+        return SyncRun.objects.filter(
+            pk=object_id, status=SyncRun.Status.ABORTED, kind=SyncRun.Kind.SHEETS_PRICES
+        ).exists()
+
+    @action(
+        description="Застосувати ці зміни",
+        url_path="apply-aborted",
+        permissions=["apply"],
+        icon="done_all",
+        variant=ActionVariant.DANGER,
+        dialog={
+            "title": "Застосувати зміни з прайсу?",
+            "description": "Прайс буде прочитано ще раз і застосовано. Товари, яких у ньому "
+            "немає, зникнуть з каталогу (картки й характеристики лишаться в адмінці). Якщо "
+            "таблиця за цей час стала помітно гіршою — запобіжник спрацює знову.",
+            "form_class": BaseDialogForm,
+            "form_submit_text": "Застосувати",
+        },
+    )
+    def apply_aborted(
+        self, request: HttpRequest, form: BaseDialogForm, object_id: str
+    ) -> HttpResponse:
+        run = SyncRun.objects.select_related("price_source").get(pk=object_id)
+        self._start_sync(request, source=run.price_source, approved_run_id=str(run.pk))
+        # Діалог unfold сабмітиться через htmx: звичайний 302 підмінив би вміст модалки.
+        response = HttpResponse(status=204)
+        response["HX-Redirect"] = reverse("admin:sync_syncrun_changelist")
+        return response
+
+    def _start_sync(
+        self, request: HttpRequest, *, source: PriceSource | None = None, **kwargs
+    ) -> HttpResponse:
         source = (
-            PriceSource.objects.filter(is_active=True, is_primary=True).first()
+            source
+            or PriceSource.objects.filter(is_active=True, is_primary=True).first()
             or PriceSource.objects.filter(is_active=True).first()
         )
         if source is None:
@@ -572,10 +677,12 @@ class SyncRunAdmin(ReadOnlyAdmin):
             )
             return redirect(reverse("admin:sync_pricesource_changelist"))
 
-        sync_prices.delay(
+        dispatch(
+            sync_prices,
             source_id=source.pk,
             started_by=request.user.pk,
             trigger=SyncRun.Trigger.MANUAL,
+            **kwargs,
         )
         self.message_user(
             request,

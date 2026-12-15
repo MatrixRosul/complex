@@ -53,8 +53,9 @@ from decimal import Decimal
 from typing import Any
 
 from django.core.cache import cache
-from django.db.models import Count, Q
+from django.db.models import Count, Q, QuerySet
 
+from catalog.enums import Availability
 from catalog.models import Category, Product
 from catalog.services.cache import TREE_TTL, tree_key
 from catalog.services.lang import tr
@@ -88,14 +89,23 @@ def image_url(category: Category) -> str | None:
         return None
 
 
+# ⚠️ У КОЖНОМУ запиті цього модуля поруч з `is_active=True` стоїть `is_deleted=False`, і це
+#    не дублювання: викинутий у корзину товар інакше рахувався б у лічильнику категорії й міг
+#    би стати її ПЛИТКОЮ на головній — з посиланням у нікуди. Дерево кешується на годину, тож
+#    помилка тут живе довше за будь-яку іншу.
+
+
+def _visible() -> QuerySet[Product]:
+    """Те саме правило видимості, що й у лістингу (listing.product_base_qs): інакше лічильник
+    категорії обіцяв би товари, яких на її сторінці немає."""
+    return Product.objects.filter(is_active=True, is_deleted=False).exclude(
+        availability=Availability.OUT_OF_STOCK
+    )
+
+
 def _direct_counts() -> dict[int, int]:
     """{category_id: скільки АКТИВНИХ товарів висить безпосередньо на цій категорії}."""
-    rows = (
-        Product.objects.filter(is_active=True)
-        .values("category_id")
-        .annotate(n=Count("id"))
-        .values_list("category_id", "n")
-    )
+    rows = _visible().values("category_id").annotate(n=Count("id")).values_list("category_id", "n")
     return dict(rows)
 
 
@@ -107,7 +117,7 @@ def _virtual_count(tokens: list[str]) -> int:
     """
     if not tokens:
         return 0
-    return Product.objects.filter(is_active=True, filter_tokens__contains=tokens).count()
+    return _visible().filter(filter_tokens__contains=tokens).count()
 
 
 def _direct_tiles() -> dict[int, _Tile]:
@@ -119,7 +129,7 @@ def _direct_tiles() -> dict[int, _Tile]:
     з меншим id (стабільно між прогонами).
     """
     rows = (
-        Product.objects.filter(is_active=True)
+        _visible()
         .exclude(main_image_url="")
         .order_by("category_id", "-price", "id")
         .distinct("category_id")
@@ -136,7 +146,8 @@ def _virtual_tile(tokens: list[str]) -> _Tile | None:
     скільки таких вузлів.
     """
     row = (
-        Product.objects.filter(is_active=True, filter_tokens__contains=tokens)
+        _visible()
+        .filter(filter_tokens__contains=tokens)
         .exclude(main_image_url="")
         .order_by("-price", "id")
         .values_list("price", "id", "main_image_url")

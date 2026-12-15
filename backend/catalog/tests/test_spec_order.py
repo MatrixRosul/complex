@@ -153,11 +153,22 @@ def test_group_sort_order_change_marks_products_dirty(
 
 
 def test_unrelated_edit_leaves_products_alone(product: Product, attribute: Attribute) -> None:
-    """Синк зберігає атрибути пачками — перейменування не має мітити тисячі товарів брудними."""
-    attribute.name = "Тип управління"
+    """Синонімів у specs_json немає — їх правка не має перебудовувати тисячі товарів."""
+    attribute.aliases = ["Тип управления"]
     attribute.save()
 
     assert not _is_dirty(product)
+
+
+@pytest.mark.parametrize("field", ["name_uk", "name_ru"])
+def test_renaming_or_translating_attribute_marks_products(
+    product: Product, attribute: Attribute, field: str
+) -> None:
+    """Назва лежить у specs_json ТЕКСТОМ: без перебудови переклад не з'являвся на сайті ніколи."""
+    setattr(attribute, field, "Тип управления")
+    attribute.save()
+
+    assert _is_dirty(product)
 
 
 # ---------------------------------------------------------------------------

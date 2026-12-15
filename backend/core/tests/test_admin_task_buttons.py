@@ -37,6 +37,7 @@ from django.contrib.admin.sites import AdminSite
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.messages.storage.fallback import FallbackStorage
 from django.test import RequestFactory
+from django.urls import reverse
 
 from catalog.admin import ProductAdmin
 from catalog.enums import Availability
@@ -46,7 +47,7 @@ from feeds.models import FeedArtifact
 from feeds.tasks import generate_hotline_feed
 from sync.admin import SyncRunAdmin
 from sync.models import PriceSource, ProductPriceSnapshot, SyncRun
-from sync.tasks import rebuild_product_denorm, rollback_sync_run, sync_prices
+from sync.tasks import rebuild_dirty_products, rollback_sync_run, sync_prices
 from translation.admin import TranslationEntryAdmin
 from translation.models import TranslationEntry, TranslationKind, TranslationStatus
 from translation.tasks import translate_pending_task
@@ -224,10 +225,10 @@ def test_retranslate_dispatches_after_commit(
 # --- Каталог ----------------------------------------------------------------
 
 
-def test_rebuild_denorm_dispatches_with_ids(
+def test_rebuild_denorm_dispatches(
     monkeypatch, request_with_messages, product, django_capture_on_commit_callbacks
 ):
-    calls = spy_delay(monkeypatch, rebuild_product_denorm)
+    calls = spy_delay(monkeypatch, rebuild_dirty_products)
 
     with django_capture_on_commit_callbacks(execute=True):
         ProductAdmin(Product, AdminSite()).act_rebuild_denorm(
@@ -236,7 +237,7 @@ def test_rebuild_denorm_dispatches_with_ids(
 
     product.refresh_from_db()
     assert product.denorm_dirty is True
-    assert calls == [{"product_ids": [product.pk]}]
+    assert calls == [{}]
 
 
 # --- Фіди -------------------------------------------------------------------
@@ -251,3 +252,48 @@ def test_generate_feed_dispatches_task(monkeypatch, request_with_messages):
     assert len(calls) == 1
     assert calls[0]["trigger"] == SyncRun.Trigger.MANUAL
     assert calls[0]["user_id"] == request.user.pk
+
+
+# --- Підтвердження зупиненого прогону ----------------------------------------
+
+
+def _apply_url(run: SyncRun) -> str:
+    return reverse("admin:sync_syncrun_apply_aborted", args=[run.pk])
+
+
+def test_apply_aborted_button_passes_reviewed_run(monkeypatch, admin_client, db):
+    """Повний шлях кнопки: діалог → підтвердження → задача знає, ЯКИЙ прогін погодили."""
+    calls = spy_delay(monkeypatch, sync_prices)
+    source = PriceSource.objects.create(code="s1", name="Прайс", is_active=True)
+    run = SyncRun.objects.create(
+        kind=SyncRun.Kind.SHEETS_PRICES,
+        price_source=source,
+        status=SyncRun.Status.ABORTED,
+        guard_report={
+            "triggered": ["guard_max_deactivate"],
+            "gone": 1,
+            "gone_visible": 1,
+            "gone_items": [["2400001", "Плита <b>X</b>", True]],
+        },
+    )
+
+    page = admin_client.get(reverse("admin:sync_syncrun_change", args=[run.pk]))
+    html = page.content.decode()
+    assert "Застосувати ці зміни" in html
+    assert "2400001" in html
+    assert "Плита <b>X</b>" not in html, "назва з таблиці мусить екрануватись"
+
+    assert admin_client.get(_apply_url(run)).status_code == 200
+    assert not calls, "відкриття діалогу ще нічого не запускає"
+
+    response = admin_client.post(_apply_url(run), {"_form_submitted": "on"})
+    assert response.status_code == 204, response.content[:500]
+    assert calls[0]["approved_run_id"] == str(run.pk)
+    assert calls[0]["source_id"] == source.pk
+
+
+def test_apply_button_absent_on_finished_run(admin_client, db):
+    run = SyncRun.objects.create(kind=SyncRun.Kind.SHEETS_PRICES, status=SyncRun.Status.SUCCESS)
+    html = admin_client.get(reverse("admin:sync_syncrun_change", args=[run.pk])).content.decode()
+    assert "Застосувати ці зміни" not in html
+    assert admin_client.post(_apply_url(run)).status_code == 403

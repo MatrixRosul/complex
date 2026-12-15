@@ -279,7 +279,13 @@ def _load_products(ids: list[int]) -> dict[int, Any]:
     """
     from catalog.models import Product
 
-    return {p.pk: p for p in Product.objects.select_related("category").filter(pk__in=ids)}
+    # ⚠️ `is_deleted` тут ДРУГА лінія оборони: доступність позицій уже перевірив
+    #    bulk_products() вище. Але це шлях СТВОРЕННЯ ЗАМОВЛЕННЯ — місце, де мовчазна
+    #    дірка коштує грошей, тож фільтр дублюємо явно.
+    return {
+        p.pk: p
+        for p in Product.objects.select_related("category").filter(pk__in=ids, is_deleted=False)
+    }
 
 
 def _build_item(order: Order, row: dict[str, Any], product: Any) -> OrderItem:

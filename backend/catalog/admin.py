@@ -63,6 +63,7 @@ from catalog.models import (
     Brand,
     Category,
     Country,
+    DeletedProduct,
     PriceHistory,
     Product,
     ProductAttributeValue,
@@ -74,6 +75,7 @@ from catalog.models import (
     VariantItem,
 )
 from catalog.services.cache import invalidate_collections_cache
+from catalog.services.denorm import schedule_dirty_rebuild
 from catalog.services.hotline import affected_products, set_hotline_for_category
 from catalog.services.images import save_image_formset
 from catalog.services.merge import (
@@ -84,6 +86,7 @@ from catalog.services.merge import (
     mergeable_targets,
 )
 from catalog.services.pricing import PriceError, compute_uah_price, price_reason, recalc_products
+from catalog.services.trash import move_to_trash, purge, restore, still_in_price_sheet
 from cms.admin import WysiwygBodyMixin
 from core.models import SiteSettings
 from sync.tasks import rebuild_product_denorm
@@ -325,8 +328,23 @@ def _hx_redirect(url: str) -> HttpResponse:
 # ---------------------------------------------------------------------------
 # Inlines
 # ---------------------------------------------------------------------------
+class ProductImageForm(forms.ModelForm):
+    """Фото з прайсу, яке ще не завантажилось (або має мертве посилання), — рядок без файла.
+
+    🔴 `file` у моделі обов'язковий, а адмінка валідує й НЕЗМІНЕНІ рядки інлайна. Тож один
+       недокачаний файл блокував збереження всієї картки: ні перекладу, ні характеристики
+       внести не можна, а помилка схована на вкладці «Фото».
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        if self.instance.pk and not self.instance.file and "file" in self.fields:
+            self.fields["file"].required = False
+
+
 class ProductImageInline(TabularInline, TranslationTabularInline):
     model = ProductImage
+    form = ProductImageForm
     extra = 0
     tab = True
     show_count = True
@@ -444,6 +462,9 @@ class ProductAttributeValueForm(forms.ModelForm):
     def _apply_value(self, attr: Attribute, raw: Any) -> None:
         """Кладе значення РІВНО в одну колонку — ту, що відповідає attr.value_type."""
         obj = self.instance
+        # Значення ввела людина (чи її плагін) → синк і ШІ-збір його не перезаписують. Без цього
+        # рядок лишався з дефолтним «sheet», і захист ручних правок на нього не діяв.
+        obj.source = ProductSource.MANUAL
         obj.option = None
         obj.value_number = None
         obj.value_bool = None
@@ -800,8 +821,9 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
         "act_installment_off",
         "act_recalc_price",
         "act_rebuild_denorm",
+        "act_trash",
     )
-    actions_detail = ("detail_recalc_price", "detail_rebuild_denorm")
+    actions_detail = ("detail_recalc_price", "detail_rebuild_denorm", "detail_trash")
 
     readonly_fields = (
         "price_display",
@@ -953,7 +975,19 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
 
     # -- список ------------------------------------------------------------
     def get_queryset(self, request: HttpRequest) -> QuerySet[Product]:
-        return super().get_queryset(request).prefetch_related("images")
+        # Викинуте в корзину живе у своєму розділі (DeletedProductAdmin), а не тут.
+        return super().get_queryset(request).exclude(is_deleted=True).prefetch_related("images")
+
+    def has_delete_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        """Видалення назавжди — тільки з корзини, і тільки другою дією.
+
+        Той самий патерн, що й `NoDeleteMixin` для довідників, але з іншої причини: там
+        замість видалення «Злити з…», тут — «У корзину». Прибрати `delete_selected` звідси
+        обов'язково: одне випадкове «Видалити» на вибраних 200 товарах знищило б їхні фото,
+        характеристики, історію цін і знімки синку через CASCADE, і наступний прогін
+        відтворив би порожні картки з тими самими артикулами.
+        """
+        return False
 
     @display(description="")
     def thumb(self, obj: Product) -> SafeString:
@@ -1104,6 +1138,16 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
                 obj.price = obj.price or Decimal(0)
             super().save_model(request, obj, form, change)
 
+        # Перебудова — ОДНА на збереження і після коміту: тоді вже записані й характеристики,
+        # і фото (save_formset нижче), а сайт одразу отримує скинутий кеш цієї картки.
+        # Раніше вона ставилась на кожен формсет окремо, а галочки зі списку товарів
+        # (list_editable) лишали товар «брудним» назавжди — розкладу, що добирає, на проді немає.
+        if request.resolver_match and request.resolver_match.url_name.endswith("_changelist"):
+            schedule_dirty_rebuild()  # список зберігає десятки рядків — не тримаємо запит
+        else:
+            product_id = obj.pk
+            transaction.on_commit(lambda: rebuild_product_denorm.delay([product_id]))
+
     def save_formset(self, request: HttpRequest, form: Any, formset: Any, change: bool) -> None:
         """Фото зберігаються ОКРЕМИМ шляхом — інакше `uniq_main_image` валить формсет."""
         if formset.model is ProductImage:
@@ -1115,15 +1159,33 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
             _renumber_spec_order(form.instance)
 
         if formset.model in (ProductImage, ProductAttributeValue, VariantItem, RelatedGroupItem):
+            # Сама перебудова вже запланована в save_model (on_commit).
             Product.objects.filter(pk=form.instance.pk).update(denorm_dirty=True)
-            # ⚠️ Перебудувати ОДРАЗУ, а не чекати beat. `heal_denorm` ходить раз на 5 хвилин —
-            #    менеджер перетягнув характеристики, зберіг, пішов дивитись картку і побачив
-            #    старий порядок. Це та сама «кнопка вдає роботу», тільки із затримкою замість
-            #    «ніколи». on_commit — щоб таска не побачила незакомічену транзакцію.
-            product_id = form.instance.pk
-            transaction.on_commit(lambda: rebuild_product_denorm.delay([product_id]))
 
     # -- масові дії --------------------------------------------------------
+    @admin.action(description="У корзину")
+    def act_trash(self, request: HttpRequest, queryset: QuerySet[Product]) -> None:
+        n = move_to_trash(queryset, request.user)
+        messages.success(
+            request,
+            f"У корзину переміщено: {n} товар(ів). З сайту вони зникли, але дані цілі — "
+            f"повернути можна в розділі «Корзина».",
+        )
+
+    @action(
+        description="У корзину",
+        url_path="trash",
+        permissions=["change"],
+        icon="delete",
+        variant=ActionVariant.DANGER,
+    )
+    def detail_trash(self, request: HttpRequest, object_id: int) -> HttpResponse:
+        move_to_trash(Product.objects.filter(pk=object_id), request.user)
+        messages.success(
+            request, "Товар у корзині — з сайту зник, дані цілі. Повернути — в розділі «Корзина»."
+        )
+        return _hx_redirect(reverse("admin:catalog_product_changelist"))
+
     @admin.action(description="Додати в «Хіти продажів» (головна)")
     def act_featured_on(self, request: HttpRequest, queryset: QuerySet[Product]) -> None:
         n = queryset.update(is_featured=True)
@@ -1158,11 +1220,13 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
     @admin.action(description="Оплата частинами: увімкнути")
     def act_installment_on(self, request: HttpRequest, queryset: QuerySet[Product]) -> None:
         n = queryset.update(installment_available=True, denorm_dirty=True)
+        schedule_dirty_rebuild()
         messages.success(request, f"Оплату частинами увімкнено для {n} товар(ів).")
 
     @admin.action(description="Оплата частинами: вимкнути")
     def act_installment_off(self, request: HttpRequest, queryset: QuerySet[Product]) -> None:
         n = queryset.update(installment_available=False, denorm_dirty=True)
+        schedule_dirty_rebuild()
         messages.success(request, f"Оплату частинами вимкнено для {n} товар(ів).")
 
     @admin.action(description="Перерахувати ціну за поточним курсом")
@@ -1181,9 +1245,8 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
 
     @admin.action(description="Перебудувати денормалізацію")
     def act_rebuild_denorm(self, request: HttpRequest, queryset: QuerySet[Product]) -> None:
-        ids = list(queryset.values_list("pk", flat=True))
         n = queryset.update(denorm_dirty=True)
-        transaction.on_commit(lambda: rebuild_product_denorm.delay(ids))
+        schedule_dirty_rebuild()
         messages.success(
             request,
             f"{n} товар(ів) поставлено на перебудову проєкції (specs_json, filter_tokens). "
@@ -1233,6 +1296,97 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
         from django.shortcuts import redirect
 
         return redirect(reverse("admin:catalog_product_change", args=[object_id]))
+
+
+# ---------------------------------------------------------------------------
+# Корзина
+# ---------------------------------------------------------------------------
+@admin.register(DeletedProduct)
+class DeletedProductAdmin(ModelAdmin):
+    """Викинуті товари: подивитись, повернути, або вичистити назавжди.
+
+    ⚠️ READONLY НАВМИСНО. Корзина — це не другий редактор товарів: правити тут нічого не можна,
+       бо єдина осмислена дія над викинутим товаром — рішення «повернути чи ні». Щоб щось
+       змінити, товар спершу відновлюють.
+
+    ⚠️ Список показує, ЧИ ПОВЕРНЕТЬСЯ товар сам. Це головна нетривіальна річ у всій корзині:
+       синк проєктує прайси на каталог по артикулу, тож поки рядок з цим SKU лежить у таблиці
+       постачальника, «видалити назавжди» не працює — наступний прогін створить картку заново,
+       порожню. Колонка «У прайсі» каже це до того, як менеджер натисне кнопку.
+    """
+
+    list_display = ("product_header", "sku", "category", "trash_meta", "in_price_sheet")
+    list_display_links = ("product_header",)
+    list_select_related = ("category", "brand", "deleted_by")
+    list_filter = ("category", "deleted_at")
+    search_fields = ("sku", "name", "mpn")
+    ordering = ("-deleted_at", "-id")
+    list_fullwidth = True
+    actions = ("act_restore", "act_purge")
+
+    def get_queryset(self, request: HttpRequest) -> QuerySet[Product]:
+        return super().get_queryset(request).filter(is_deleted=True)
+
+    # -- корзина не редагується, лише дії --------------------------------
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        """Стандартне `delete_selected` вимкнене — є усвідомлена дія «Видалити назавжди».
+
+        Різниця не косметична: наша дія спершу перевіряє, чи не поверне синк ці товари, і
+        каже про це менеджеру. `delete_selected` просто видалив би — разом з фото,
+        характеристиками та історією цін, і мовчки.
+        """
+        return False
+
+    @display(description="Товар", header=True, ordering="name")
+    def product_header(self, obj: Product) -> list[str]:
+        return [obj.name, f"арт. {obj.sku}"]
+
+    @display(description="Викинуто", ordering="deleted_at")
+    def trash_meta(self, obj: Product) -> str:
+        when = obj.deleted_at.strftime("%d.%m.%Y %H:%M") if obj.deleted_at else "—"
+        # ⚠️ Перевіряємо сам обʼєкт, а не `deleted_by_id`: FK — SET_NULL, тож видалений
+        #    користувач лишає id порожнім, а от у товарів, викинутих до появи цієї колонки,
+        #    порожні обидва. Один і той самий прочерк для обох випадків — те, що треба.
+        who = obj.deleted_by.get_username() if obj.deleted_by else "—"
+        return f"{when} · {who}"
+
+    @display(description="У прайсі", boolean=True)
+    def in_price_sheet(self, obj: Product) -> bool:
+        """✓ означає «синк поверне цей товар, якщо видалити його фізично»."""
+        return still_in_price_sheet(Product.objects.filter(pk=obj.pk)) > 0
+
+    @admin.action(description="Відновити")
+    def act_restore(self, request: HttpRequest, queryset: QuerySet[Product]) -> None:
+        n = restore(queryset)
+        messages.success(
+            request,
+            f"Відновлено: {n} товар(ів). Видимість на сайті повернулась така сама, як була "
+            f"до видалення — прихований лишився прихованим.",
+        )
+
+    @admin.action(description="Видалити назавжди")
+    def act_purge(self, request: HttpRequest, queryset: QuerySet[Product]) -> None:
+        returning = still_in_price_sheet(queryset)
+        n = purge(queryset)
+        messages.warning(
+            request,
+            f"Видалено назавжди: {n} товар(ів). Разом з ними зникли фото, характеристики, "
+            f"історія цін і знімки синку — це незворотно.",
+        )
+        if returning:
+            messages.error(
+                request,
+                f"УВАГА: {returning} з них досі є в прайсі постачальника. Наступний прогін "
+                f"синку створить ці картки ЗАНОВО — порожніми, без фото й характеристик. "
+                f"Щоб цього не сталося, приберіть їхні артикули з таблиці або вимкніть "
+                f"відповідне джерело прайсу.",
+            )
 
 
 # ---------------------------------------------------------------------------

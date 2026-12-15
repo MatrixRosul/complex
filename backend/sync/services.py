@@ -744,6 +744,11 @@ def build_guard_report(
     if Decimal(str(will_deactivate_pct)) > src.guard_max_deactivate_pct:
         triggered.append("guard_max_deactivate")
 
+    if gone:
+        report |= _vanished_report(
+            [sku for sku in alive if sku not in by_sku and sku not in renamed]
+        )
+
     # --- Guard #2b: медіанна зміна ціни -----------------------------------------
     # Для усиновлених порівнюємо СТАРУ ціну чернетки з НОВОЮ ціною того самого рядка
     # (шукаємо його вже за новим артикулом), інакше товар просто випав би з вибірки.
@@ -771,6 +776,60 @@ def build_guard_report(
             triggered.append("guard_qty_zeroed")
 
     return report, triggered
+
+
+#: Скільки зниклих товарів показуємо поіменно у звіті (решта — лише числом).
+VANISHED_LIST_LIMIT = 500
+
+
+def _vanished_report(skus: Sequence[str]) -> dict[str, Any]:
+    """Хто саме зник з прайсу — щоб людина могла ПЕРЕВІРИТИ, а не вгадувати за відсотком.
+
+    Окремо рахуємо тих, хто зараз видимий на сайті: половина «зниклих» зазвичай чернетки
+    без артикула, яких покупець і так не бачив.
+    """
+    products = list(
+        Product.objects.filter(sku__in=skus, is_deleted=False)
+        .order_by("-is_active", "name")
+        .values_list("sku", "name", "is_active")
+    )
+    return {
+        "gone": len(skus),
+        "gone_visible": sum(1 for _sku, _name, active in products if active),
+        "gone_items": [list(p) for p in products[:VANISHED_LIST_LIMIT]],
+    }
+
+
+#: Наскільки (у відсоткових пунктах) прогін може бути гіршим за той, який людина переглянула.
+#: Таблицю редагують і між переглядом та підтвердженням; але якщо за цей час зникла ще
+#: третина прайсу — це вже ІНША зміна, і погоджували не її.
+APPROVAL_TOLERANCE_PCT = 5.0
+APPROVAL_MAX_AGE = timedelta(hours=24)
+
+
+def _approved_by_human(
+    run_id: str | uuid.UUID | None,
+    source: PriceSource,
+    report: dict[str, Any],
+    triggered: list[str],
+) -> bool:
+    """Чи покриває підтвердження зупиненого прогону те, що ми збираємось зробити зараз."""
+    if not run_id:
+        return False
+    seen = SyncRun.objects.filter(
+        pk=run_id,
+        price_source=source,
+        status=SyncRun.Status.ABORTED,
+        started_at__gte=timezone.now() - APPROVAL_MAX_AGE,
+    ).first()
+    if seen is None or not set(triggered) <= set(seen.guard_report.get("triggered") or []):
+        return False
+    if any(
+        report[key] > (seen.guard_report.get(key) or 0) + APPROVAL_TOLERANCE_PCT
+        for key in ("will_deactivate_pct", "median_price_delta_pct", "qty_zeroed_pct")
+    ):
+        return False
+    return report["ratio"] >= (seen.guard_report.get("ratio") or 0) - APPROVAL_TOLERANCE_PCT / 100
 
 
 # ---------------------------------------------------------------------------
@@ -1166,6 +1225,11 @@ CREATE TEMP TABLE winner_meta (
 """
 
 # 1) НОВІ ТОВАРИ. ON CONFLICT DO NOTHING — оновлення робить блок 4, а не цей.
+#    🔴 САМЕ ЦЕЙ БЛОК — причина, чому видалення товару зроблене М'ЯКИМ. Ключ ідемпотентності
+#    тут — `sku`. Фізично видалений товар зникає з таблиці, його артикул у прайсі лишається —
+#    і наступний прогін СТВОРЮЄ ЙОГО ЗАНОВО: без фото, без характеристик, без ручних правок.
+#    Тобто hard-delete на практиці означав би «обнулив картку», а не «прибрав товар».
+#    Рядок у корзині з таблиці не зникає, тож ON CONFLICT його бачить і нічого не робить.
 _INSERT_SQL = """
 INSERT INTO catalog_product (
     sku, sku_is_surrogate, is_incomplete, mpn, barcode,
@@ -1177,7 +1241,7 @@ INSERT INTO catalog_product (
     usd_rate_used, price_updated_at, price_locked, availability_locked,
     availability, order_lead_days, stock_qty,
     package_dims_source, is_active, installment_available, hotline_enabled, is_featured,
-    pickup_available,
+    pickup_available, is_deleted,
     condition, condition_note, condition_note_uk,
     source, price_source_id, winning_offer_id, last_seen_run, synced_at,
     specs_json, specs_json_uk, filter_tokens, specs_num, main_image_url,
@@ -1198,7 +1262,7 @@ SELECT w.sku, w.sku_is_surrogate, w.is_incomplete, w.mpn, '',
        CASE WHEN w.source_currency = 'USD' THEN %(rate)s END, clock_timestamp(), false, false,
        w.availability, w.order_lead_days, w.stock_qty,
        '', (NOT c.is_service AND NOT w.is_incomplete), false, c.hotline_enabled_default, false,
-       w.pickup_available,
+       w.pickup_available, false,
        0, '', '',
        'sheet', w.price_source_id, w.offer_id, %(run_id)s, clock_timestamp(),
        '[]'::jsonb, '[]'::jsonb, ARRAY[]::varchar(80)[], '{}'::jsonb, '',
@@ -1280,6 +1344,9 @@ RETURNING p.id;
 #        наступного синку».
 #     ⚠️ Товар у «__unmapped__» лишається неактивним (категорії все ще немає), але прапорець
 #        неповноти знімаємо — дані ж повні. Увімкне його блок 10b, коли з'явиться категорія.
+#     🔴 `NOT p.is_deleted` — те саме правило, застосоване до КОРЗИНИ. Товар, викинутий людиною,
+#        синк не воскрешає: інакше «видалив товар» дорівнювало б «видалив до наступного синку»,
+#        бо його артикул нікуди з прайсу не подівся.
 _COMPLETE_SQL = """
 UPDATE catalog_product p SET
     is_incomplete    = false,
@@ -1293,6 +1360,7 @@ JOIN catalog_category c ON c.id = m.category_id
 WHERE p.sku = w.sku
   AND NOT w.is_incomplete
   AND p.is_incomplete
+  AND NOT p.is_deleted
 RETURNING p.id, (NOT c.is_service) AS activated;
 """
 
@@ -1341,7 +1409,8 @@ WHERE  NOT w.overwrite_names
 #    приходили з прайсу (легасі-імпорт, ручні з source='sheet').
 _DEACTIVATE_SQL = """
 UPDATE catalog_product p SET
-    availability = 'out_of_stock', stock_qty = 0, synced_at = clock_timestamp(), updated_at = clock_timestamp()
+    availability = 'out_of_stock', stock_qty = 0, denorm_dirty = true,
+    synced_at = clock_timestamp(), updated_at = clock_timestamp()
 WHERE p.source = 'sheet'
   AND p.price_source_id IS NOT NULL
   AND p.availability IN ('in_stock', 'on_order')
@@ -1369,6 +1438,10 @@ WHERE u.external_id = %(unmapped)s
   AND c.id <> u.id
   AND p.source_category_ext_id <> ''
   AND NOT p.is_incomplete
+  -- 🔴 Другий шлях воскресіння з корзини: тут `is_active = true` ставиться беззастережно.
+  --    Товар, викинутий людиною, поки він сидів у «__unmapped__», спливав би назад тієї
+  --    ж миті, коли для нього з'явиться категорія.
+  AND NOT p.is_deleted
 RETURNING p.id, p.sku, c.external_id;
 """
 
@@ -1618,12 +1691,17 @@ def run_price_sync(
     user_id: int | None = None,
     client: Any = None,
     fill_specs: bool = True,
+    approved_run_id: str | uuid.UUID | None = None,
 ) -> SyncRun:
     """Повний прогін прайсу одного джерела. Повертає завершений `SyncRun`.
 
     Ніколи не кидає виняток назовні: будь-який збій — це `SyncRun` зі статусом
     FAILED/ABORTED і заповненим `traceback`. Викликач (cron, кнопка в адмінці,
     manage.py) дивиться на статус.
+
+    `approved_run_id` — зупинений запобіжником прогін, який людина переглянула й підтвердила
+    кнопкою в адмінці. На відміну від `force`, це не сліпий обхід: якщо таблиця за цей час
+    стала помітно гіршою, запобіжник спрацює знову.
     """
     lock_key = f"sync:prices:{source.code}"
 
@@ -1642,6 +1720,9 @@ def run_price_sync(
                 traceback="Інший прогін цього джерела вже виконується (advisory-lock).",
             )
 
+        # Попередній прогін міг обірватись разом з дино — без цього він «виконується» вічно.
+        reap_stale_runs()
+
         run = SyncRun.objects.create(
             kind=SyncRun.Kind.SHEETS_PRICES,
             price_source=source,
@@ -1653,18 +1734,23 @@ def run_price_sync(
         rlog = RunLog(run)
         issues = IssueLog(run)
         started = timezone.now()
+        image_ids: list[int] = []
 
         try:
-            _run_price_sync_inner(source, run, rlog, issues, dry_run, force, client, fill_specs)
+            image_ids = _run_price_sync_inner(
+                source, run, rlog, issues, dry_run, force, client, fill_specs, approved_run_id
+            )
         except GuardAborted as exc:
             run.status = SyncRun.Status.ABORTED
             run.guard_report = exc.report
+            brief = {k: v for k, v in exc.report.items() if k != "gone_items"}
             run.traceback = (
                 "Запобіжник зупинив прогін. Каталог НЕ змінено.\n"
-                f"{exc.report}\n"
-                "Якщо зміни справді очікувані — «Застосувати попри попередження» (force=True)."
+                f"{brief}\n"
+                "Перегляньте список зниклих товарів вище. Якщо вони справді вибули — натисніть "
+                "«Застосувати ці зміни» вгорі цієї сторінки."
             )
-            log.error("SyncRun %s ABORTED: %s", run.id, exc.report)
+            log.error("SyncRun %s ABORTED: %s", run.id, brief)
         except (SheetsError, SyncError) as exc:
             run.status = SyncRun.Status.FAILED
             run.traceback = f"{type(exc).__name__}: {exc}"
@@ -1686,6 +1772,17 @@ def run_price_sync(
         run.save()
         rlog.flush()
         issues.flush()
+
+        # Фото — ОСТАННІМИ і після закритого журналу: це хвилини мережі, і доки вони йдуть,
+        # ціни, наявність та статус прогону вже мають бути на місці.
+        if image_ids:
+            from core.background import dispatch
+            from sync.tasks import download_images
+
+            run_id = str(run.id)
+            transaction.on_commit(
+                lambda: dispatch(download_images, image_ids=image_ids, run_id=run_id)
+            )
         return run
 
 
@@ -1698,7 +1795,9 @@ def _run_price_sync_inner(
     force: bool,
     client: Any,
     fill_specs: bool,
-) -> None:
+    approved_run_id: str | uuid.UUID | None = None,
+) -> list[int]:
+    """Повертає id фото, які треба завантажити після прогону."""
     # --- КРОК 3.5. fail-fast конфігу джерела (ДО читання Sheets) -----------------
     if source.default_availability == Availability.ON_ORDER and source.default_lead_days is None:
         raise SyncError(
@@ -1807,6 +1906,9 @@ def _run_price_sync_inner(
 
     # --- КРОК 6. ЗАПОБІЖНИКИ (ДО будь-якого запису) ------------------------------
     report, triggered = build_guard_report(rows, source, adoption_plan)
+    if triggered and not force and _approved_by_human(approved_run_id, source, report, triggered):
+        force = run.forced = True
+        report["approved_run"] = str(approved_run_id)
     report["triggered"] = triggered
     report["forced"] = force
     run.guard_report = report
@@ -1817,7 +1919,7 @@ def _run_price_sync_inner(
             L.WARN,
             A.SKIPPED,
             code="GUARD_FORCED",
-            message=f"Запобіжники {triggered} проігноровано (force=True).",
+            message=f"Запобіжники {triggered} пропущено за підтвердженням людини.",
             payload=report,
         )
 
@@ -1891,20 +1993,32 @@ def _run_price_sync_inner(
             # КРОК 12. Рядки ProductImage створюються СИНХРОННО, у цій же транзакції;
             # завантаження байтів — задачею в черзі images. Тому втрата задачі не фатальна:
             # heal_images добере записи з downloaded_at IS NULL.
-            run.images_queued = _queue_images(rows, run, rlog)
+            image_ids = _queue_images(rows, run, rlog)
+            run.images_queued = len(image_ids)
 
             if dry_run:
                 raise _DryRunRollback
     except _DryRunRollback:
         log.info("SyncRun %s — dry-run, транзакцію відкочено.", run.id)
         run.stats = run.stats | {"dry_run_rolled_back": True}
-        return
+        return []
 
     if fill_specs and spec_records:
         try:
             # Усиновлені товари теж ідуть у зіставлення: у них ЩОЙНО з'явився справжній
             # артикул, тобто вперше можна зіставити їх за КЛЮЧЕМ, а не за назвою.
-            targets = list(dict.fromkeys([*stats.new_ids, *adopted_ids]))
+            #
+            # 🔴 КРІМ ТИХ, У КОГО ХАРАКТЕРИСТИКИ ВЖЕ Є. Усиновлений товар — не порожній: його
+            #    картку могли заповнити, поки він чекав на артикул. Таблиця додала б поруч свої
+            #    «Колір» і «Ширина» під іншими кодами, а однакові коди — перезаписала б.
+            filled_ids = set(
+                ProductAttributeValue.objects.filter(product_id__in=adopted_ids).values_list(
+                    "product_id", flat=True
+                )
+            )
+            targets = list(
+                dict.fromkeys([*stats.new_ids, *(i for i in adopted_ids if i not in filled_ids)])
+            )
             run.specs_filled = fill_specs_for_products(
                 source, targets, run, rlog, client, records=spec_records
             )
@@ -1919,11 +2033,17 @@ def _run_price_sync_inner(
             )
 
     _enqueue_translations(stats.new_ids)
-    _enqueue_denorm(run)
+    _enqueue_denorm()
+
+    # Лічильники в меню категорій і плитки рахуються з наявності, яка щойно змінилась.
+    from catalog.services.cache import invalidate_catalog_cache
+
+    invalidate_catalog_cache()
+    return image_ids
 
 
-def _enqueue_denorm(run: SyncRun) -> int:
-    """Ставить `rebuild_product_denorm` на товари, яких торкнувся цей прогін.
+def _enqueue_denorm() -> None:
+    """Запускає перебудову всіх товарів, яких торкнувся цей прогін.
 
     ⚠️ ЧОМУ ЦЕ ПОТРІБНО. Синк виставляв `denorm_dirty=True` — і на цьому все: задачу
     перебудови НЕ СТАВИВ НІХТО. Товар лишався з порожнім specs_json і БЕЗ пошукового
@@ -1935,24 +2055,13 @@ def _enqueue_denorm(run: SyncRun) -> int:
     `heal_denorm` лишається — але як СТРАХОВКА від втраченої задачі (ADR-011), а не як
     основний і єдиний шлях, яким денорм узагалі колись відбувається.
 
-    Пачками по 500: один `.delay()` зі списком у тисячі id роздуває повідомлення брокера.
+    ⚠️ По `denorm_dirty`, а НЕ по `last_seen_run` цього прогону: товари, що ЗНИКЛИ з прайсу, у
+    прогоні не бачені, але саме їм треба прибрати токен `avail:in_stock` — інакше товар без
+    наявності лишався б у фільтрі «В наявності».
     """
-    from sync.tasks import rebuild_product_denorm
+    from catalog.services.denorm import schedule_dirty_rebuild
 
-    ids = list(
-        Product.objects.filter(last_seen_run=run.id, denorm_dirty=True).values_list("id", flat=True)
-    )
-    if not ids:
-        return 0
-
-    chunks = [ids[i : i + 500] for i in range(0, len(ids), 500)]
-    # Ми вже ПОЗА `transaction.atomic` (dry-run відсіявся раніше), дані закомічені —
-    # on_commit тут виконає колбек негайно, але лишає коректну семантику, якщо цю
-    # функцію колись викличуть усередині транзакції.
-    transaction.on_commit(
-        lambda: [rebuild_product_denorm.delay(chunk) for chunk in chunks] and None
-    )
-    return len(ids)
+    schedule_dirty_rebuild()
 
 
 def _safe_decimal(raw: Any) -> Decimal | None:
@@ -1972,13 +2081,11 @@ def url_hash(url: str) -> str:
     return hashlib.sha256(url.strip().encode("utf-8")).hexdigest()
 
 
-def _queue_images(rows: Sequence[PriceRow], run: SyncRun, rlog: RunLog | None = None) -> int:
-    """Створює `ProductImage` (без байтів) і ставить завантаження в чергу `images`."""
-    from sync.tasks import download_product_image
-
+def _queue_images(rows: Sequence[PriceRow], run: SyncRun, rlog: RunLog | None = None) -> list[int]:
+    """Створює `ProductImage` (без байтів). Повертає id, які лишилось завантажити."""
     by_sku = {r.sku: r for r in rows if r.photo_urls}
     if not by_sku:
-        return 0
+        return []
 
     products = dict(Product.objects.filter(sku__in=list(by_sku)).values_list("sku", "id"))
     queued: list[int] = []
@@ -2018,13 +2125,7 @@ def _queue_images(rows: Sequence[PriceRow], run: SyncRun, rlog: RunLog | None = 
     # А от «постачальник ПРИБРАВ друге фото» жодного завантаження не породжує — і без цього
     # виклику зайве фото не прибралось би НІКОЛИ.
     prune_stale_images(touched, run.id, rlog=rlog)
-
-    run_id = str(run.id)
-    for image_id in queued:
-        transaction.on_commit(
-            lambda iid=image_id: download_product_image.delay(image_id=iid, run_id=run_id)
-        )
-    return len(queued)
+    return queued
 
 
 #: Усі чотири файли фото (оригінал + 3 деривативи) — прибирати треба КОЖЕН, інакше зі сховища
@@ -2851,6 +2952,8 @@ def rollback_run(run_id: str | uuid.UUID, user_id: int | None = None) -> SyncRun
     new_run.finished_at = timezone.now()
     new_run.duration_ms = int((new_run.finished_at - started).total_seconds() * 1000)
     new_run.save()
+    if new_run.status == SyncRun.Status.SUCCESS:
+        _enqueue_denorm()  # відкат повернув і наявність — токени фільтрів та кеш сайту за нею
     return new_run
 
 
@@ -2965,7 +3068,39 @@ def recalc_prices(
 # ---------------------------------------------------------------------------
 
 
-def rebuild_denorm(product_ids: Sequence[int]) -> int:
+def _package_from_specs(product: Product, pavs: Sequence[ProductAttributeValue]) -> dict[str, Any]:
+    """Габарити й вага УПАКОВКИ з характеристик з роллю → поля, які читає калькулятор НП.
+
+    🔴 Адмінка обіцяє рівно це («щоб змінити — правте характеристику»), але переносив їх лише
+       синк таблиці характеристик. Заповнена руками «Габарити упаковки» лишалась рядком на
+       картці, а доставка рахувалась за типовими розмірами категорії.
+
+    ⚠️ `package_dims_source=manual` — замок: поля товару правили напряму, вони головніші.
+    """
+    if product.package_dims_source == ProductSource.MANUAL:
+        return {}
+    by_role = {p.attribute.role: p for p in pavs if p.attribute.role}
+    updates: dict[str, Any] = {}
+
+    dims_pav = by_role.get(Attribute.Role.PACKAGE_DIMS)
+    dims = parse_package_dims(dims_pav.value_string) if dims_pav else None
+    if dims:
+        updates |= {
+            "package_height_cm": dims.height_cm,
+            "package_width_cm": dims.width_cm,
+            "package_depth_cm": dims.depth_cm,
+            "package_dims_source": ProductSource.SHEET,
+        }
+
+    weight_pav = by_role.get(Attribute.Role.PACKAGE_WEIGHT)
+    if weight_pav:
+        weight = weight_pav.value_number or _safe_decimal(weight_pav.value_string)
+        if weight and weight > 0:
+            updates |= {"package_weight_kg": weight, "package_dims_source": ProductSource.SHEET}
+    return updates
+
+
+def rebuild_denorm(product_ids: Sequence[int], *, revalidate: bool = True) -> int:
     """`specs_json` / `filter_tokens` / `specs_num` / `main_image_url` + FTS-вектори.
 
     ⚠️ `denorm_dirty` знімається ТУТ і тільки тут. Виставляється він синхронно, в тій самій
@@ -3012,7 +3147,7 @@ def rebuild_denorm(product_ids: Sequence[int]) -> int:
         #   характеристика, яку приніс синк (вона створюється з дефолтним 0), лізла б НА ВЕРХ
         #   групи, поверх усього, що менеджер розставив, — і так на кожному прогоні.
         #   Тепер вона осідає після впорядкованих, на своєму місці за довідником.
-        group_rank: dict[str, int] = {}
+        group_rank: dict[int, int] = {}
         for pav in sorted(
             product.attr_values.all(),
             key=lambda p: (
@@ -3039,7 +3174,8 @@ def rebuild_denorm(product_ids: Sequence[int]) -> int:
                 if pav.value_bool:
                     tokens.append(f"{attr.code}:1")
             else:
-                value_uk = value_ru = pav.value_string
+                value_uk = getattr(pav, "value_string_uk", None) or pav.value_string
+                value_ru = getattr(pav, "value_string_ru", None) or value_uk
 
             if not value_uk:
                 continue
@@ -3049,10 +3185,11 @@ def rebuild_denorm(product_ids: Sequence[int]) -> int:
             #   він лежав на дефолті 100, тож ключ у cards.py вироджувався і група
             #   перевпорядковувалась заново. Тепер порядок один раз вирішується ТУТ (з
             #   урахуванням pav.sort_order), а cards.py його лише зберігає, а не переграє.
-            rank = group_rank[attr.group.name] = group_rank.get(attr.group.name, -1) + 1
+            rank = group_rank[attr.group_id] = group_rank.get(attr.group_id, -1) + 1
+            group_uk = getattr(attr.group, "name_uk", None) or attr.group.name
             base = {
                 "code": attr.code,
-                "g": attr.group.name,
+                "g": group_uk,
                 "gs": attr.group.sort_order,
                 "s": rank,
                 # ⚠️ "as" — ГЛОБАЛЬНИЙ Attribute.sort_order, і він тут не про картку.
@@ -3062,6 +3199,10 @@ def rebuild_denorm(product_ids: Sequence[int]) -> int:
                 #   порядку. Порівняння зводить рядки кількох товарів в одну таблицю, і йому
                 #   потрібна шкала, спільна для всіх, — оце вона (cards.compare_products).
                 "as": attr.sort_order,
+                # Галочки «У картці» / «У порівнянні» з довідника. Рядок лишається в specs_json,
+                # навіть коли схований: фід Hotline і пошук читають його звідси ж.
+                "card": attr.show_in_card,
+                "cmp": attr.is_comparable,
             }
             specs_uk.append(
                 base
@@ -3075,6 +3216,7 @@ def rebuild_denorm(product_ids: Sequence[int]) -> int:
             specs_ru.append(
                 base
                 | {
+                    "g": getattr(attr.group, "name_ru", None) or group_uk,
                     "n": getattr(attr, "name_ru", None) or attr.name,
                     "u": unit_ru,
                     "v": value_ru,
@@ -3110,7 +3252,12 @@ def rebuild_denorm(product_ids: Sequence[int]) -> int:
             elif main.file:
                 main_url = main.file.url
 
+        # ⚠️ ОДИН `now` на обидва поля. З двома викликами denorm_at завжди на мікросекунди
+        #    менший за updated_at, і heal_denorm вважав застарілим КОЖЕН щойно перебудований
+        #    товар — тобто ганяв би весь каталог по колу.
+        now = timezone.now()
         Product.objects.filter(pk=product.pk).update(
+            **_package_from_specs(product, list(product.attr_values.all())),
             specs_json=specs_uk,
             specs_json_uk=specs_uk,
             specs_json_ru=specs_ru,
@@ -3118,8 +3265,8 @@ def rebuild_denorm(product_ids: Sequence[int]) -> int:
             specs_num=nums,
             main_image_url=main_url[:500],
             denorm_dirty=False,
-            denorm_at=timezone.now(),
-            updated_at=timezone.now(),
+            denorm_at=now,
+            updated_at=now,
         )
         n += 1
 
@@ -3128,6 +3275,12 @@ def rebuild_denorm(product_ids: Sequence[int]) -> int:
         # бренд+категорія (B), характеристики (C), опис (D), із коректним стемінгом.
         # Перечитуємо товари: specs_json уже оновлено вище, і вектор має бачити свіжі дані.
         rebuild_search_vectors(Product.objects.filter(id__in=list(product_ids)))
+        if revalidate:
+            # Єдина точка, через яку проходить КОЖНА зміна товару, — тому й кеш сайту
+            # скидається саме тут, а не в кожній адмінській дії окремо.
+            from catalog.services.cache import revalidate_products
+
+            revalidate_products(list(product_ids))
     return n
 
 

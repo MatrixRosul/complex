@@ -25,9 +25,10 @@ import csv
 import re
 import unicodedata
 from collections import defaultdict
+from collections.abc import Iterable
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from django.core.management.base import BaseCommand
 from django.db.models import Count

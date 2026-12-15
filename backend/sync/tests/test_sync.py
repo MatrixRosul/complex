@@ -7,13 +7,23 @@ CSV-фікстур `sync/fixtures/` — тих самих, на яких пра�
 
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
 import pytest
+from django.utils import timezone
 
 from catalog.enums import Availability, ProductSource
-from catalog.models import Brand, Category, Product, ProductImage
+from catalog.models import (
+    Attribute,
+    AttributeGroup,
+    Brand,
+    Category,
+    Product,
+    ProductAttributeValue,
+    ProductImage,
+)
 from core.models import SiteSettings
 from sync.models import (
     DataIssue,
@@ -1075,3 +1085,200 @@ def test_pickup_flag_stays_off_for_supplier_source(source, site_settings, catalo
     sync(source, client)
 
     assert Product.objects.get(sku="A1").pickup_available is False
+
+
+# ---------------------------------------------------------------------------
+# Корзина: синк НЕ воскрешає викинуте
+# ---------------------------------------------------------------------------
+#
+# 🔴 НАЙВАЖЛИВІШИЙ ТЕСТ УСІЄЇ КОРЗИНИ. Проєкція офферів має ТРИ місця, які повертають товар
+#    до життя: _INSERT_SQL створює його по артикулу, _COMPLETE_SQL і _REMAP_SQL ставлять
+#    is_active = true за станом даних. Артикул викинутого товару нікуди з прайсу не дівається,
+#    тож без явного `NOT p.is_deleted` «видалив товар» означало б «видалив до наступного
+#    прогону» — тобто на кілька годин. Це та сама пастка, яку тут уже ловили для «сховав
+#    руками» (is_incomplete), просто на іншому полі.
+
+
+def test_sync_does_not_resurrect_a_trashed_product(source, site_settings, catalog_refs):
+    """Товар у корзині лишається в корзині після повного прогону з тим самим артикулом."""
+    from catalog.services.trash import move_to_trash
+
+    client = make_client(
+        uah=[full_row(name="Холодильник Gorenje X", price="10 000,00", cat="c5609731", sku="A1")]
+    )
+    sync(source, client)
+    product = Product.objects.get(sku="A1")
+    move_to_trash(Product.objects.filter(pk=product.pk))
+
+    sync(source, client)
+
+    product.refresh_from_db()
+    assert product.is_deleted is True
+    assert Product.objects.filter(sku="A1").count() == 1, "дубля теж не мало з'явитись"
+
+
+def test_sync_does_not_reactivate_a_trashed_incomplete_product(source, site_settings, catalog_refs):
+    """Дозаповнили рядок у прайсі → _COMPLETE_SQL вмикає товар. Але не той, що в корзині."""
+    from catalog.services.trash import move_to_trash
+
+    # Спершу рядок-чернетка без фото: товар створюється неповним і неактивним.
+    draft = make_client(
+        uah=[row(name="Холодильник Gorenje X", price="10 000,00", cat="c5609731", sku="A1")]
+    )
+    sync(source, draft)
+    product = Product.objects.get(sku="A1")
+    assert product.is_incomplete is True
+
+    move_to_trash(Product.objects.filter(pk=product.pk))
+
+    # Тепер рядок повний — саме той перехід, на якому синк САМ показує товар.
+    sync(
+        source,
+        make_client(
+            uah=[
+                full_row(name="Холодильник Gorenje X", price="10 000,00", cat="c5609731", sku="A1")
+            ]
+        ),
+    )
+
+    product.refresh_from_db()
+    assert product.is_deleted is True
+    assert product.is_active is False, "товар з корзини не має спливти на вітрину"
+
+
+def test_remap_task_does_not_reactivate_a_trashed_product(source, site_settings, catalog_refs):
+    """Третій шлях воскресіння — ORM-двійник _REMAP_SQL у sync.tasks.
+
+    Та сама логіка «з'явився мапінг категорії → вмикаємо товар» живе у ДВОХ місцях: у сирому
+    SQL проєкції й у цьому таску. Закрити одне й забути друге — найлегша помилка в усій темі,
+    тому перевіряється саме таск, а не проєкція.
+    """
+    from catalog.services.trash import move_to_trash
+    from sync.tasks import remap_unmapped_products
+
+    unmapped = Category.objects.create(
+        external_id=Category.UNMAPPED_EXTERNAL_ID, name="Без категорії", slug="unmapped"
+    )
+    target = Category.objects.get(external_id="5609731")
+    product = Product.objects.create(
+        sku="U1",
+        name="Товар без категорії",
+        slug="u1",
+        category=unmapped,
+        source_category_ext_id="5609731",
+        base_price=Decimal("100"),
+        price=Decimal("100"),
+        is_active=False,
+    )
+    move_to_trash(Product.objects.filter(pk=product.pk))
+
+    remap_unmapped_products("5609731")
+
+    product.refresh_from_db()
+    assert product.is_active is False, "товар з корзини не має спливти при появі категорії"
+    assert product.category_id == unmapped.pk, "і переїхати теж не мав"
+    assert target.pk != unmapped.pk
+
+
+# ---------------------------------------------------------------------------
+# Підтвердження зупиненого прогону
+# ---------------------------------------------------------------------------
+
+
+def _aborted_run(source):
+    """5 товарів у каталозі, у прайсі лишилось 2 → прогін зупинено."""
+    sync(source, make_client(uah=_five_rows()))
+    run = sync(source, make_client(uah=_five_rows()[:2]))
+    assert run.status == SyncRun.Status.ABORTED
+    return run
+
+
+def test_aborted_run_names_vanished_products(source, site_settings, catalog_refs):
+    """Людина має бачити, ХТО зникне, а не лише «60%»."""
+    report = _aborted_run(source).guard_report
+    assert report["gone"] == 3
+    assert len(report["gone_items"]) == 3
+
+
+def test_approved_run_is_applied(source, site_settings, catalog_refs):
+    seen = _aborted_run(source)
+    run = sync(source, make_client(uah=_five_rows()[:2]), approved_run_id=seen.pk)
+
+    assert run.status == SyncRun.Status.SUCCESS
+    assert run.forced is True
+    assert run.guard_report["approved_run"] == str(seen.pk)
+    gone = Product.objects.filter(availability=Availability.OUT_OF_STOCK)
+    assert gone.count() == 3
+    # Інакше зниклий товар лишився б у фільтрі «В наявності».
+    assert not gone.filter(denorm_dirty=False).exists()
+
+
+def test_approval_does_not_cover_a_worse_sheet(source, site_settings, catalog_refs):
+    """Погоджували зникнення трьох, а з таблиці пропало ще — це вже інша зміна."""
+    seen = _aborted_run(source)
+    run = sync(source, make_client(uah=_five_rows()[:1]), approved_run_id=seen.pk)
+
+    assert run.status == SyncRun.Status.ABORTED
+    assert Product.objects.filter(availability=Availability.IN_STOCK).count() == 5
+
+
+def test_approval_expires(source, site_settings, catalog_refs):
+    seen = _aborted_run(source)
+    SyncRun.objects.filter(pk=seen.pk).update(started_at=timezone.now() - timedelta(days=2))
+    run = sync(source, make_client(uah=_five_rows()[:2]), approved_run_id=seen.pk)
+    assert run.status == SyncRun.Status.ABORTED
+
+
+# ---------------------------------------------------------------------------
+# 🔴 Характеристики, описи й переклади переживають переімпорт
+# ---------------------------------------------------------------------------
+
+
+def test_reimport_keeps_everything_entered_in_admin(source, site_settings, catalog_refs):
+    """Пряма вимога замовника: оновлення наявності не стирає роботу контент-менеджера."""
+    rows = [full_row(name="Поверхня Gorenje X", price="10 000,00", cat="c5609731", sku="A1")]
+    sync(source, make_client(uah=rows))
+    product = Product.objects.get(sku="A1")
+    product.name_ru, product.description_uk, product.description_ru = "Плита", "Опис", "Описание"
+    product.save()
+    attr = Attribute.objects.create(
+        code="color", name="Колір", group=AttributeGroup.objects.first(), value_type="string"
+    )
+    # Саме 'sheet': так позначені рядки, які плагін вносив до виправлення.
+    ProductAttributeValue.objects.create(
+        product=product, attribute=attr, value_string="Чорний", source=ProductSource.SHEET
+    )
+
+    specs = [spec_row(name="Поверхня Gorenje X", sku="A1", triples=[("Колір", "", "Білий")])]
+    rows[0][1] = "11 000,00"
+    run = sync(source, make_client(uah=rows, specs=specs))
+
+    assert run.status == SyncRun.Status.SUCCESS
+    product.refresh_from_db()
+    assert product.base_price == Decimal("11000")
+    assert (product.name_ru, product.description_uk, product.description_ru) == (
+        "Плита",
+        "Опис",
+        "Описание",
+    )
+    assert [v.value_string for v in product.attr_values.all()] == ["Чорний"]
+
+
+def test_adopted_draft_keeps_its_specs(source, site_settings, catalog_refs):
+    """Чернетці вписали артикул → товар той самий, і його характеристики теж."""
+    draft = row(name="Поверхня Gorenje X", price="10 000,00", cat="c5609731", sku="")
+    sync(source, make_client(uah=[draft]))
+    product = Product.objects.get()
+    assert product.sku_is_surrogate
+    attr = Attribute.objects.create(
+        code="color", name="Колір", group=AttributeGroup.objects.first(), value_type="string"
+    )
+    ProductAttributeValue.objects.create(product=product, attribute=attr, value_string="Чорний")
+
+    named = full_row(name="Поверхня Gorenje X", price="10 000,00", cat="c5609731", sku="A1")
+    specs = [spec_row(name="Поверхня Gorenje X", sku="A1", triples=[("Колір", "", "Білий")])]
+    sync(source, make_client(uah=[named], specs=specs))
+
+    product.refresh_from_db()
+    assert product.sku == "A1"
+    assert [v.value_string for v in product.attr_values.all()] == ["Чорний"]

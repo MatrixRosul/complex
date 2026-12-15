@@ -422,9 +422,15 @@ def feed_queryset() -> Any:
 
     Вимкнений тумблер — не «пропуск», а свідоме рішення менеджера: у skipped_reasons він не
     рахується (інакше лічильник пропущених дорівнював би розміру каталогу і нічого не значив).
+
+    ⚠️ Викинуті в корзину відсіюються ТУТ, а не в `skip_reason`, і це не косметика: фід іде
+       НАЗОВНІ, на Hotline. Товар, якого на сайті вже немає, у прайс-агрегаторі означав би
+       битий лінк у видачі маркетплейсу — це б'є по репутації магазину, а не просто по нашій
+       сторінці. Причина «видалено» в лічильнику пропущених теж не потрібна: це не пропуск,
+       такого товару для фіда не існує.
     """
     return (
-        Product.objects.filter(hotline_enabled=True)
+        Product.objects.filter(hotline_enabled=True, is_deleted=False)
         .select_related("category", "category__hotline_category", "brand", "country")
         .prefetch_related("images")
         .order_by("pk")

@@ -22,6 +22,7 @@ from typing import Any
 from celery import shared_task
 from django.db import connection
 
+from catalog.services.cache import schedule_revalidate
 from catalog.services.pricing import price_reason
 from core.models import SiteSettings
 
@@ -91,6 +92,10 @@ def recalc_prices(
         rule,
         updated,
     )
+
+    if updated:
+        # Ціни стоять і в лістингах, і в картках, а сирий UPDATE сигналів не шле.
+        schedule_revalidate(["catalog:uk", "catalog:ru", "products:uk", "products:ru"])
 
     _log_rate_change(
         old_rate=old_rate,

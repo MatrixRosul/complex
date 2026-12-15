@@ -30,6 +30,7 @@ from catalog.models import (
     Unit,
 )
 from catalog.services.cache import invalidate_catalog_cache, invalidate_collections_cache
+from catalog.services.denorm import schedule_dirty_rebuild
 
 _WATCHED = (Category, Attribute, AttributeGroup, AttributeOption, Unit, Brand, Country)
 
@@ -50,6 +51,15 @@ _WATCHED = (Category, Attribute, AttributeGroup, AttributeOption, Unit, Brand, C
 @receiver(post_delete, sender=Country)
 def _invalidate(sender, **kwargs) -> None:
     invalidate_catalog_cache()
+
+
+# Злиття дублів (services/merge.py) мітить товари брудними через `.update()` і видаляє дубль —
+# єдиний сигнал, який від цього лишається, — видалення переможеного запису.
+@receiver(post_delete, sender=Brand)
+@receiver(post_delete, sender=Country)
+@receiver(post_delete, sender=AttributeOption)
+def _rebuild_after_merge(sender, **kwargs) -> None:
+    schedule_dirty_rebuild()
 
 
 # ⚠️ ОКРЕМИЙ сигнал на `Attribute.categories` («у яких категоріях показувати фасет»).
@@ -75,45 +85,69 @@ def _invalidate_attr_categories(sender, action, **kwargs) -> None:
 #
 # ⚡ ЧОМУ САМЕ dirty, А НЕ ПЕРЕБУДОВА ТУТ-ТАКИ. Одна характеристика — це тисячі товарів;
 #    перебудовувати їх синхронно в запиті адмінки = таймаут на «Зберегти». Ставимо
-#    `denorm_dirty=True`, а `heal_denorm` (beat, кожні 5 хв) добере — той самий механізм,
-#    що й для решти змін (ADR-011).
+#    `denorm_dirty=True` і після коміту запускаємо перебудову у фоні (catalog/services/denorm).
+#    🔴 Покладатись на `heal_denorm` з beat НЕ МОЖНА: на Heroku розкладу немає взагалі, і
+#    переклад назви характеристики не з'являвся на сайті, доки товар не перезбережуть руками.
 #
-# ⚠️ Тільки на РЕАЛЬНУ зміну порядку/групи. Синк зберігає атрибути пачками, і мітити тисячі
+# ⚡ НАЗВИ Й ПЕРЕКЛАДИ — теж тут, з тієї самої причини: specs_json містить ТЕКСТ назви, одиниці
+#    й варіанта обома мовами, а не посилання на довідник.
+#
+# ⚠️ Тільки на РЕАЛЬНУ зміну перелічених полів. Синк зберігає атрибути пачками, і мітити тисячі
 #    товарів брудними на кожен його дотик означало б ганяти денорм по колу без потреби.
 
-_ORDER_FIELDS = ("sort_order", "group_id")
+#: Поля довідників, які осідають у specs_json, — і шлях від них до товару.
+_SPEC_FIELDS = {
+    Attribute: (
+        "name_uk",
+        "name_ru",
+        "sort_order",
+        "group_id",
+        "unit_id",
+        "show_in_card",
+        "is_comparable",
+        "role",
+    ),
+    AttributeGroup: ("name_uk", "name_ru", "sort_order"),
+    AttributeOption: ("value_uk", "value_ru", "slug"),
+    Unit: ("name_uk", "name_ru"),
+}
+_SPEC_PATHS = {
+    Attribute: "attr_values__attribute",
+    AttributeGroup: "attr_values__attribute__group",
+    AttributeOption: "attr_values__option",
+    Unit: "attr_values__attribute__unit",
+}
 
 
 @receiver(pre_save, sender=Attribute)
 @receiver(pre_save, sender=AttributeGroup)
-def _remember_order(sender, instance, **kwargs) -> None:
+@receiver(pre_save, sender=AttributeOption)
+@receiver(pre_save, sender=Unit)
+def _remember_spec_fields(sender, instance, **kwargs) -> None:
+    instance._specs_changed = False
     if not instance.pk:
-        instance._order_changed = False
         return
-    old = sender.objects.filter(pk=instance.pk).values(*_fields_for(sender)).first()
-    instance._order_changed = bool(old) and any(
-        old[field] != getattr(instance, field) for field in _fields_for(sender)
+    fields = _SPEC_FIELDS[sender]
+    old = sender.objects.filter(pk=instance.pk).values(*fields).first()
+    instance._specs_changed = bool(old) and any(
+        (old[field] or None) != (getattr(instance, field) or None) for field in fields
     )
-
-
-def _fields_for(sender) -> tuple[str, ...]:
-    """У групи немає `group_id` — у неї порядок задає лише власний `sort_order`."""
-    return _ORDER_FIELDS if sender is Attribute else ("sort_order",)
 
 
 @receiver(post_save, sender=Attribute)
 @receiver(post_save, sender=AttributeGroup)
+@receiver(post_save, sender=AttributeOption)
+@receiver(post_save, sender=Unit)
 def _mark_specs_dirty(sender, instance, created, **kwargs) -> None:
-    if created or not getattr(instance, "_order_changed", False):
+    if created or not getattr(instance, "_specs_changed", False):
         return
 
-    values = {"attr_values__attribute": instance}
-    if sender is AttributeGroup:
-        values = {"attr_values__attribute__group": instance}
+    values = {_SPEC_PATHS[sender]: instance}
 
     # ⚠️ .update(), а не .save() у циклі: post_save на Product тут не потрібен (добірки на
     #    головній від порядку характеристик не залежать), а тисяча сигналів — залежить.
-    Product.objects.filter(**values).distinct().update(denorm_dirty=True)
+    if Product.objects.filter(**values).distinct().update(denorm_dirty=True):
+        schedule_dirty_rebuild()
 
 
 @receiver(post_save, sender=Product)

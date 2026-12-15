@@ -12,6 +12,7 @@ from decimal import Decimal
 
 from django.contrib.postgres.search import TrigramWordSimilarity
 from django.db.models import Q, QuerySet
+from django.db.models.functions import Length
 
 from delivery.models import NPArea, NPSettlement, NPWarehouse
 
@@ -92,4 +93,7 @@ def list_warehouses(
         w, h, length, weight = fits
         qs = qs.fits_package(width_cm=w, height_cm=h, length_cm=length, weight_kg=weight)
 
-    return list(qs.order_by("category", "number")[:limit])
+    # `number` — CharField: сортування рядком давало №1, №10, №100, №11… і при limit
+    # відрізало реальні відділення (Київ: 414 відділень, а до фронта доходили №1–№29).
+    # Довжина → значення = числовий порядок для чисто цифрових номерів.
+    return list(qs.order_by("category", Length("number"), "number")[:limit])
