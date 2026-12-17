@@ -35,7 +35,7 @@ from django.db.models import Count, Q, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.urls import reverse
 from django.utils.html import format_html, format_html_join
-from django.utils.safestring import SafeString
+from django.utils.safestring import SafeString, mark_safe
 from modeltranslation.admin import TabbedTranslationAdmin, TranslationTabularInline
 from unfold.admin import ModelAdmin, TabularInline
 from unfold.contrib.filters.admin import (
@@ -876,10 +876,10 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
             {
                 "fields": ("visibility_reason", "is_incomplete", "sku_is_surrogate"),
                 "description": "Ці два прапорці ставить СИНХРОНІЗАЦІЯ, руками вони не "
-                "редагуються. «Неповний товар» = у прайсі немає артикула та/або фото — такий "
-                "рядок ще заповнюють, тому товар схований (<code>is_active = ✗</code>). "
-                "Шукати причину не треба: вона написана вище. Щойно в прайсі з'являться "
-                "артикул І фото — наступний синк зніме прапорець і покаже товар САМ "
+                "редагуються. Щоб товар показався на сайті, у прайсі мають бути "
+                "<b>артикул, фото і код категорії</b>, а ціна й кількість — більші за нуль. "
+                "Чого саме бракує, написано нижче. Допишіть це в прайс і запустіть імпорт — "
+                "товар з'явиться САМ "
                 "(товар, вимкнений руками, синк не вмикає). Повний список таких рядків "
                 "з номерами — «Синхронізація → Проблеми в даних».",
             },
@@ -1035,8 +1035,10 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
             chips.append(("Неповний — схований", "#dc2626"))
         if obj.sku_is_surrogate:
             chips.append(("Без артикула", "#d97706"))
+        if obj.category.is_service:
+            chips.append(("Без категорії — схований", "#dc2626"))
         if not chips:
-            return format_html('<span style="opacity:.45">повний</span>')
+            return mark_safe('<span style="opacity:.45">повний</span>')
         return format_html_join(
             " ",
             '<span style="display:inline-block;padding:1px 7px;border-radius:9px;'
@@ -1051,10 +1053,10 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
         ПРЯМА відповідь на питання «чому цього товару немає на сайті».
 
         Без неї менеджер шукає причину в п'яти місцях (is_active, категорія, ціна) і зрештою
-        пише розробнику. Причина завжди одна з трьох, і всі три видно з самого товару.
+        пише розробнику. Причину завжди видно з самого товару.
         """
         if obj.pk is None:
-            return format_html('<span style="opacity:.6">Буде видно після збереження.</span>')
+            return mark_safe('<span style="opacity:.6">Буде видно після збереження.</span>')
 
         if obj.is_incomplete:
             missing = []
@@ -1062,6 +1064,8 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
                 missing.append("артикула (у прайсі «Уточнюється» → ключ згенеровано автоматично)")
             if not obj.images.exists():
                 missing.append("фото")
+            if obj.category.is_service:
+                missing.append("категорії")
             return format_html(
                 '<b style="color:#dc2626">Схований: неповні дані в прайсі.</b><br>'
                 "Немає: {}.<br>"
@@ -1070,12 +1074,28 @@ class ProductAdmin(WysiwygBodyMixin, ModelAdmin, TabbedTranslationAdmin):
                 "з'явиться на сайті сам.</span>",
                 ", ".join(missing) or "даних, обов'язкових для показу",
             )
-        if not obj.is_active:
+        # Товар без категорії неактивний із самого створення: людина його не ховала.
+        if obj.category.is_service:
+            code = obj.source_category_ext_id
             return format_html(
+                '<b style="color:#dc2626">Схований: немає категорії.</b> {}<br>'
+                '<span style="opacity:.7">Впишіть код категорії в колонку «Категорія» прайсу '
+                "(Google-таблиця) і запустіть імпорт — товар з'явиться на сайті сам.</span>",
+                f"Коду {code} з прайсу немає серед категорій сайту."
+                if code
+                else "Артикул і фото є, а колонка «Категорія» в прайсі порожня.",
+            )
+        if not obj.is_active:
+            return mark_safe(
                 '<b style="color:#d97706">Схований вручну</b> (прапорець «Активний» знято). '
                 "Дані з прайсу повні — синк цей товар назад НЕ вмикає."
             )
-        return format_html('<b style="color:#16a34a">Показується на сайті.</b> Дані повні.')
+        if obj.availability == Availability.OUT_OF_STOCK:
+            return mark_safe(
+                '<b style="color:#d97706">Немає в наявності</b> — у каталозі сайту не показується. '
+                "З'явиться сам, коли в прайсі кількість стане більшою за нуль."
+            )
+        return mark_safe('<b style="color:#16a34a">Показується на сайті.</b> Дані повні.')
 
     @display(description="Ціна, грн (обчислена)")
     def price_display(self, obj: Product) -> SafeString:

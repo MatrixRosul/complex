@@ -1945,6 +1945,13 @@ def _run_price_sync_inner(
                 message=f"Таблиця характеристик недоступна: {exc}",
             )
 
+    # --- КРОК 7c. Дерево категорій з листа «Категорії» -----------------------------
+    # Замовник дописує нові категорії в таблицю й одразу ставить їхні коди товарам. Без цього
+    # кроку такі товари осідали в службовій категорії і зникали з сайту, доки хтось не запустить
+    # `manage.py sync_categories` руками. Недоступний лист прайс НЕ валить.
+    if not dry_run:
+        sync_categories_for_source(source, client, rlog)
+
     # --- КРОК 8. ЗАПИС -----------------------------------------------------------
     skus = [r.sku for r in rows]
     stats = ProjectionStats()
@@ -1981,6 +1988,9 @@ def _run_price_sync_inner(
 
             projected = list(dict.fromkeys([*skus, *vanished_skus]))
             stats = project_offers(projected, run, rate, rule, rlog, issues)  # 8d
+
+            # 8e. Країна з прайсу → характеристика «Країна виробництва» в картці.
+            sync_country_attribute(rows, rlog)
 
             run.products_created = stats.created
             run.products_updated = stats.updated
@@ -2756,6 +2766,119 @@ class CategoryImportStats:
     unchanged: int = 0
     skipped: int = 0
     problems: list[str] = field(default_factory=list)
+
+
+COUNTRY_ATTR_CODE = "appliance_country_of_origin"
+
+
+def sync_categories_for_source(source: PriceSource, client: Any, rlog: RunLog) -> None:
+    """Імпорт дерева категорій з таблиці характеристик джерела (лист «Категорії»)."""
+    spec_sheet = source.spec_sheets.filter(is_active=True).first()
+    if spec_sheet is None or not spec_sheet.spreadsheet_id:
+        return
+    try:
+        cat_stats = import_categories(str(spec_sheet.spreadsheet_id), client=client)
+    except Exception as exc:  # категорії — не привід валити прайс: ціни й наявність важливіші
+        log.warning("Категорії з таблиці не оновлено: %s", exc)
+        rlog.add(
+            L.WARN,
+            A.SKIPPED,
+            code="CATEGORIES_FAILED",
+            message=f"Лист «{CATEGORY_TAB}» не прочитано, категорії не оновлено: {exc}",
+        )
+        return
+    if cat_stats.created or cat_stats.updated:
+        rlog.add(
+            L.INFO,
+            A.UPDATED,
+            code="CATEGORIES_SYNCED",
+            message=f"Категорії з таблиці: нових {cat_stats.created}, змінено {cat_stats.updated}",
+        )
+    for problem in cat_stats.problems:
+        rlog.add(L.WARN, A.SKIPPED, code="CATEGORY_ROW_SKIPPED", message=problem[:500])
+
+
+def sync_country_attribute(rows: Sequence[PriceRow], rlog: RunLog) -> int:
+    """Країна з колонки прайсу «Країна виробництва» → характеристика з тією ж назвою.
+
+    Прайс веде замовник, а країну він бере з шильдика — тому значення з прайсу ПЕРЕМАГАЄ
+    знайдене в інтернеті. Порожня клітинка нічого не стирає: картка лишається як була.
+
+    ⚠️ Країну беремо з РЯДКІВ прайсу, а не з `Product.country`: проєкція заповнює це поле
+       лише під час СТВОРЕННЯ товару (поля товару — власність адмінки), тож для наявних
+       товарів країна з прайсу туди не доходить. `Product.country` доповнюємо, лише якщо
+       він порожній, — для фільтра й порівняння.
+    """
+    attr = Attribute.objects.filter(code=COUNTRY_ATTR_CODE).first()
+    if attr is None or attr.value_type != Attribute.ValueType.OPTION:
+        return 0
+    wanted: dict[str, str] = {}
+    for row in rows:
+        if row.country_raw and not row.sku_is_surrogate:
+            wanted.setdefault(row.sku, row.country_raw)
+    if not wanted:
+        return 0
+    countries: dict[str, Any] = {}
+    for raw in set(wanted.values()):
+        country = _find_by_name(Country.objects.all(), "name", raw)
+        if country is None and hasattr(Country, "name_ru"):
+            country = Country.objects.filter(name_ru__iexact=raw).first()
+        countries[raw] = country
+    options = {o.value_uk.strip().lower(): o for o in attr.options.all() if o.value_uk}
+    changed: list[int] = []
+    for product in Product.objects.filter(sku__in=list(wanted)):
+        country = countries.get(wanted[product.sku])
+        if country is None:
+            continue  # невідому країну вже записано в журнал як COUNTRY_MISSING
+        if product.country_id is None:
+            Product.objects.filter(pk=product.pk).update(country=country)
+        name_uk = (getattr(country, "name_uk", "") or country.name).strip()
+        option = options.get(name_uk.lower())
+        if option is None:
+            option = AttributeOption(
+                attribute=attr,
+                slug=translit_slug(name_uk) or f"country-{country.code.lower()}",
+                sort_order=50,
+            )
+            option.value_uk = name_uk
+            if hasattr(option, "value_ru"):
+                option.value_ru = getattr(country, "name_ru", "") or name_uk
+            option.save()
+            options[name_uk.lower()] = option
+        current = list(ProductAttributeValue.objects.filter(product=product, attribute=attr))
+        if len(current) == 1 and current[0].option_id == option.pk:
+            continue
+        sort_order = current[0].sort_order if current else 0
+        if not current:
+            last = (
+                ProductAttributeValue.objects.filter(
+                    product=product, attribute__group_id=attr.group_id
+                )
+                .order_by("-sort_order")
+                .values_list("sort_order", flat=True)
+                .first()
+            )
+            sort_order = (last or 0) + 1
+        ProductAttributeValue.objects.filter(product=product, attribute=attr).delete()
+        ProductAttributeValue.objects.create(
+            product=product,
+            attribute=attr,
+            option=option,
+            sort_order=sort_order,
+            source=ProductSource.SHEET,
+            raw_value=name_uk[:500],
+        )
+        changed.append(product.pk)
+        rlog.add(
+            L.INFO,
+            A.UPDATED,
+            code="COUNTRY_TO_SPECS",
+            sku=product.sku,
+            message=f"Країна виробництва в картці: {name_uk}",
+        )
+    if changed:
+        Product.objects.filter(pk__in=changed).update(denorm_dirty=True)
+    return len(changed)
 
 
 def import_categories(
