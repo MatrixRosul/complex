@@ -56,6 +56,8 @@ export interface ComplexApi {
   getQuickNav(lang: ApiLang): Promise<CategoryOut[]>;
   getCatalog(query: CatalogQuery, lang: ApiLang): Promise<CatalogResponse>;
   getProduct(id: number, lang: ApiLang): Promise<ProductDetail | null>;
+  /** Коротке посилання /uk/sku/АРТИКУЛ: id і slug картки або null (прихований / невідомий). */
+  getProductBySku(sku: string): Promise<{ id: number; slug: string } | null>;
   getRelatedProducts(id: number, lang: ApiLang): Promise<ProductListItem[]>;
 
   /**

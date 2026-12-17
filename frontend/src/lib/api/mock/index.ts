@@ -453,6 +453,12 @@ export const mockApi: ComplexApi = {
     };
   },
 
+  async getProductBySku(sku) {
+    await delay();
+    const p = rawProducts.find((x) => x.sku === sku);
+    return p ? { id: p.id, slug: p.slug } : null;
+  },
+
   async getProduct(id, lang) {
     await delay();
     const p = rawProducts.find((x) => x.id === id);

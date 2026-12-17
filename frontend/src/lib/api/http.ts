@@ -449,6 +449,14 @@ export const httpApi: ComplexApi = {
     return adaptCatalog(data);
   },
 
+  async getProductBySku(sku) {
+    const data = await request<{ id: number; sku: string; slug: string } | null>(
+      `/products/by-sku/${encodeURIComponent(sku)}`,
+      { tags: [`products:uk`], revalidate: 300, nullOn404: true },
+    );
+    return data ? { id: data.id, slug: data.slug } : null;
+  },
+
   async getProduct(id, lang) {
     const data = await request<WireProductDetail | null>(`/products/${id}?lang=${lang}`, {
       // ⚠️ НЕ `catalog:*`: той тег скидається на збереження будь-якого ОДНОГО товару, і разом

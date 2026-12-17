@@ -39,6 +39,7 @@ from catalog.schemas import (
     CompareOut,
     ProductDetailOut,
     ProductListItemOut,
+    ProductRefOut,
     SearchOut,
 )
 from catalog.services import brands, cards, collections, listing, search, tree
@@ -369,6 +370,25 @@ def product_detail(request: HttpRequest, product_id: int, lang: str = "uk"):
     if product is None:
         raise HttpError(404, "Товар не знайдено")
     return _detail(product, lang)
+
+
+@router.get("/products/by-sku/{sku}", response=ProductRefOut, summary="Товар за артикулом")
+def product_by_sku(request: HttpRequest, sku: str):
+    """Коротке посилання /uk/sku/АРТИКУЛ (бот пропозицій замовника: у таблиці лише артикул).
+
+    ⚠️ НЕ через /search: пошук і каталог навмисно ховають товари без наявності, а картка за
+       прямим посиланням для них існує («Немає в наявності»). Через пошук такі артикули
+       вели на порожню видачу. Правило видимості — те саме, що в product_detail.
+    """
+    sku = (sku or "").strip()
+    product = (
+        Product.objects.filter(sku__iexact=sku, is_active=True, is_deleted=False)
+        .only("id", "sku", "slug")
+        .first()
+    )
+    if not sku or product is None:
+        raise HttpError(404, "Товар не знайдено")
+    return {"id": product.pk, "sku": product.sku, "slug": product.slug}
 
 
 @router.get(
