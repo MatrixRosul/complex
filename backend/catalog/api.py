@@ -185,6 +185,7 @@ def _build_filters(
     category: Category | None,
     *,
     search_qs=None,
+    include_out_of_stock: bool = False,
 ) -> tuple[listing.CatalogFilters, dict[str, Any]]:
     meta = get_facet_meta(lang)
     # .lists() (а не .dict()) — інакше з ?brand=bosch&brand=gorenje вижило б лише останнє
@@ -201,14 +202,22 @@ def _build_filters(
         page=max(1, _int(request.GET.get("page"), 1)),
         page_size=_int(request.GET.get("page_size"), listing.DEFAULT_PAGE_SIZE),
         search_qs=search_qs,
+        include_out_of_stock=include_out_of_stock,
     )
     return filters, meta
 
 
 def _catalog_payload(
-    request: HttpRequest, lang: str, category: Category | None, *, search_qs=None
+    request: HttpRequest,
+    lang: str,
+    category: Category | None,
+    *,
+    search_qs=None,
+    include_out_of_stock: bool = False,
 ) -> dict[str, Any]:
-    filters, meta = _build_filters(request, lang, category, search_qs=search_qs)
+    filters, meta = _build_filters(
+        request, lang, category, search_qs=search_qs, include_out_of_stock=include_out_of_stock
+    )
     result = listing.list_catalog(filters)
 
     subcategories: list[dict[str, Any]] = []
@@ -461,7 +470,25 @@ def search_view(request: HttpRequest, q: str = "", lang: str = "uk"):
             "price_range": {"min": 0.0, "max": 0.0},
         }
 
-    payload = _catalog_payload(request, lang, None, search_qs=search.search_products(q, lang))
+    # ⚠️ ТОЧНИЙ АРТИКУЛ → рівно цей товар, навіть без наявності. Каталог і пошук ховають
+    #    товари «Немає в наявності», але людина, що вписала артикул, шукає конкретний товар
+    #    (менеджер, клієнт із посиланням бота) — порожня видача тут виглядає як «сайт зламався».
+    #    Пошук за словами правило не змінює.
+    exact = (
+        Product.objects.filter(sku__iexact=q, is_active=True, is_deleted=False)
+        .values_list("pk", flat=True)
+        .first()
+    )
+    if exact is not None:
+        payload = _catalog_payload(
+            request,
+            lang,
+            None,
+            search_qs=Product.objects.filter(pk=exact),
+            include_out_of_stock=True,
+        )
+    else:
+        payload = _catalog_payload(request, lang, None, search_qs=search.search_products(q, lang))
     return {
         "items": payload["items"],
         "total": payload["total"],

@@ -51,3 +51,16 @@ def test_hidden_and_deleted_are_404(cat):
     assert get("1").status_code == 404
     assert get("2").status_code == 404
     assert get("nope").status_code == 404
+
+
+def test_search_by_exact_sku_shows_out_of_stock_product(cat):
+    """Пошук за точним артикулом показує товар і без наявності; пошук за словами — ні."""
+    p = make(cat, "2400031", availability=Availability.OUT_OF_STOCK)
+    r = Client().get("/api/v1/search", {"q": "2400031"}).json()
+    assert [i["id"] for i in r["items"]] == [p.pk]
+
+
+def test_search_by_exact_sku_ignores_hidden(cat):
+    make(cat, "2400032", is_active=False)
+    r = Client().get("/api/v1/search", {"q": "2400032"}).json()
+    assert r["total"] == 0

@@ -74,6 +74,9 @@ class CatalogFilters:
     page: int = 1
     page_size: int = DEFAULT_PAGE_SIZE
     search_qs: QuerySet[Product] | None = None  # звужений пошуком набір (див. search.py)
+    # Точний збіг артикула в пошуку: людина шукає КОНКРЕТНИЙ товар — показуємо його й тоді,
+    # коли його немає в наявності (картка існує, «Немає в наявності»).
+    include_out_of_stock: bool = False
 
 
 def category_scope(category: Category) -> Q:
@@ -107,7 +110,9 @@ def product_base_qs(filters: CatalogFilters) -> QuerySet[Product]:
     # Товар, якого немає в наявності, у каталозі не показуємо: вибув з прайсу — зник з вітрини.
     # Сторінка за прямим посиланням лишається («Немає в наявності») — на неї ведуть закладки й
     # Google, і товар повернеться в каталог сам, щойно знову з'явиться в прайсі.
-    if Availability.OUT_OF_STOCK not in filters.selected.get("avail", []):
+    if not filters.include_out_of_stock and Availability.OUT_OF_STOCK not in filters.selected.get(
+        "avail", []
+    ):
         qs = qs.exclude(availability=Availability.OUT_OF_STOCK)
 
     if filters.category is not None:
